@@ -46,7 +46,7 @@
         "id": "vm3", "name": "slow-comet", "provider": "instabox", "providerLabel": "Instabox", "sandboxId": "sb3", "sizeLabel": "2 vCPU, 8 GB", "existingMachine": false,
         "state": "sleeping", "error": null, "createdAt": -1209600000, "lastActivityAt": -14400000, "sleepsAt": null, "projects": ["p2"],
         "sessions": [
-          { "threadId": "t3", "title": "Move the docs to the new layout", "projectId": "p2", "model": "Claude Opus 5.6", "agent": { "kind": "claude", "name": "Claude" }, "activity": { "state": "done", "since": -14400000 }, "pullRequest": { "number": 239, "url": "https://github.com/acme/atlas/pull/239", "state": "draft" } }
+          { "threadId": "t3", "title": "Move the docs to the new layout", "projectId": "p2", "model": "Claude Opus 5.6", "agent": { "kind": "claude", "name": "Claude" }, "activity": { "state": "done", "since": -14400000 }, "putAway": true, "pullRequest": { "number": 239, "url": "https://github.com/acme/atlas/pull/239", "state": "draft" } }
         ],
         "openCodeSessions": [], "t3Version": "0.1.17", "t3Update": { "version": "0.1.18", "installing": false }, "problem": null, "spotRisk": null, "stats": null
       },

@@ -271,6 +271,8 @@ pub struct T3Session {
     pub model: Option<String>,
     pub agent: Option<SessionAgent>,
     pub activity: Activity,
+    /// Settled or archived in T3, with nothing running. A VM Bridge from before it told says nothing, so all count as open.
+    pub put_away: bool,
     pub pull_request: Option<PullRequest>,
 }
 
@@ -336,6 +338,7 @@ pub struct Session<'a> {
     pub model: Option<&'a str>,
     pub app: App<'a>,
     pub activity: Activity,
+    pub put_away: bool,
     pub pull_request: Option<&'a PullRequest>,
 }
 
@@ -349,6 +352,7 @@ impl Vm {
             model: session.model.as_deref(),
             app: App::T3(session.agent.as_ref()),
             activity: session.activity,
+            put_away: session.put_away,
             pull_request: session.pull_request.as_ref(),
         });
         let opencode = self.open_code_sessions.iter().map(|session| Session {
@@ -359,9 +363,15 @@ impl Vm {
             model: session.model.as_deref(),
             app: App::OpenCode(session.provider.as_ref()),
             activity: session.activity,
+            put_away: false,
             pull_request: session.pull_request.as_ref(),
         });
         t3.chain(opencode)
+    }
+
+    /// The sessions still in use, which the dashboard counts on a VM's card.
+    pub fn open_sessions(&self) -> impl Iterator<Item = Session<'_>> {
+        self.all_sessions().filter(|session| !session.put_away)
     }
 }
 
@@ -548,6 +558,8 @@ mod tests {
         let sample: serde_json::Value = serde_json::from_str(include_str!("../tests/sample.json")).unwrap();
         let overview: Overview = serde_json::from_value(sample["overview"].clone()).unwrap();
         assert_eq!(overview.vms.iter().map(|vm| vm.all_sessions().count()).collect::<Vec<_>>(), [2, 1, 1, 0]);
+        // Settled or archived sessions are not open. One that does not say is.
+        assert_eq!(overview.vms.iter().map(|vm| vm.open_sessions().count()).collect::<Vec<_>>(), [2, 1, 0, 0]);
         assert_eq!(overview.sandboxes().iter().map(|sandbox| sandbox.state).collect::<Vec<_>>(), [CapyState::Running, CapyState::Asleep]);
         // A container's CPU limit need not be whole.
         assert_eq!(overview.vm("vm2").unwrap().stats.as_ref().unwrap().cpu.unwrap().cores, 1.5);

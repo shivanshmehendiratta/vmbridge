@@ -133,15 +133,15 @@ fn logo(state: &State, vm: &Vm, size: f32) -> El {
 
 /// A VM as the dashboard's canvas draws it.
 fn card(state: &State, overview: &Overview, vm: &Vm, now: i64) -> El {
-    let sessions = vm.sessions.len() + vm.open_code_sessions.len();
+    let sessions = vm.open_sessions().count();
     let held = (sessions > 0).then(|| {
         let total = row()
             .gap(5.0)
             .items_center()
-            .label(count(sessions, "session"))
+            .label(count(sessions, "open session"))
             .child(glyph(&icons::MESSAGE, 14.0, kit::faint()))
             .child(moves::rolling(&format!("sessions-{}", vm.id), &sessions.to_string(), kit::NUMBERS, kit::muted_text()));
-        row().gap(10.0).items_center().child(kit::agents(state, vm.all_sessions().map(|session| session.app))).child(total)
+        row().gap(10.0).items_center().child(kit::agents(state, vm.open_sessions().map(|session| session.app))).child(total)
     });
     let top = row()
         .px(14.0)
