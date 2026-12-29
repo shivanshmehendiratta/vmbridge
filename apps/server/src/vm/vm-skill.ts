@@ -23,9 +23,10 @@ VM Bridge runs this VM and puts it to sleep when no agent works on it. The user 
 
 ## Work that takes long
 
-Only agents keep the VM awake: a running turn, or a question or approval waiting for the user. A background process does not, however you started it, and neither does \`t3_background_wait\`.
+Agents keep the VM awake: a running turn, a question or approval waiting for the user, or a wait for a result after your turn ended. A background process alone does not, however you started it.
 
-- Wait for a long job inside your turn, until it ends. If your turn ends first, the VM can sleep in the middle of the job.
+- To wait for a long job after your turn ends, name it in \`t3_background_wait\` first. The VM then stays awake until the job ends, for up to 6 hours after your turn. Without that call, the VM can sleep in the middle of the job.
+- A pull request you watch with \`watch_pull_request\` keeps the VM awake while its checks run, also for up to 6 hours. While only a review or the merge is left, the VM can sleep, and you hear of news once it is awake again.
 - For something later or repeated, use T3 Code's \`schedule_task\`. The VM wakes for it. A process that waits, or cron, would sleep with the VM.
 - In a new turn, check that a server you started before still runs. Start it again if not.
 

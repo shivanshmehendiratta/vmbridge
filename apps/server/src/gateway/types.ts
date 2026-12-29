@@ -70,7 +70,7 @@ export const isWorking = (thread: Wire) =>
 
 /** What a thread still waits for after its turn ended: agents, commands and monitors. */
 export const pendingTasks = (thread: Wire) =>
-  (Array.isArray(thread.pendingBackgroundTasks) ? thread.pendingBackgroundTasks : []) as { kind?: string; childThreadId?: string; awaited?: boolean }[];
+  (Array.isArray(thread.pendingBackgroundTasks) ? thread.pendingBackgroundTasks : []) as { taskId?: string; kind?: string; childThreadId?: string; awaited?: boolean }[];
 
 /** Whether a thread has given its answer, as T3 decides it for a delegated task: a dev server left running does not count. */
 export const isSettled = (thread: Wire) =>
@@ -104,6 +104,31 @@ export const putAway = (thread: Wire) => (settled(thread) || thread.archivedAt !
 
 /** Nothing runs in the thread itself, but a task it started does, or it waits for another thread. */
 export const inBackground = (thread: Wire) => threadActivity(thread).state === "waiting";
+
+/** A wait this long after the agent's turn ended may never end, and no longer keeps its VM awake. */
+const longestWaitMs = 6 * 60 * 60_000;
+
+/** A watched pull request's checks run, or T3 has not read them yet. After them only a person moves it on, which can take days. */
+const checksRun = (thread: Wire) =>
+  ((Array.isArray(thread.pullRequests) ? thread.pullRequests : []) as { source?: string; watch?: { checksPending?: boolean } }[]).some(
+    ({ source, watch }) => watch && source !== "stack-dismissed" && watch.checksPending !== false,
+  );
+
+/**
+ * An agent ended its turn to wait for something that ends by itself and that a sleep would stop: a background job, or
+ * the checks of a pull request, which T3 on the VM reads. T3 keeps a computer awake for the same (its `KeepAwake.ts`).
+ * T3 also marks a watch until the merge as awaited, so a watch counts by its checks only. Subagents have threads of
+ * their own, and those on linked machines are followed by `LinkedTasks`.
+ */
+export const awaitsResult = (shell: Shell, now: number) =>
+  threadsOf(shell).some((thread) => {
+    const ended = time(thread.latestRunCompletedAt);
+    if (ended === null || now - ended >= longestWaitMs) return false;
+    const job = pendingTasks(thread).some(
+      ({ taskId, kind, awaited }) => kind === "background_task" || (awaited && kind !== "subagent" && !taskId?.startsWith("pull-request-watch:")),
+    );
+    return job || checksRun(thread);
+  });
 
 /** Threads apart from agents' subagents, which go with the thread that started them. */
 export const mainThreads = (rows: Row[] | undefined) => (rows ?? []).filter((row) => (row.lineage as Wire | undefined)?.relationshipToParent !== "subagent");

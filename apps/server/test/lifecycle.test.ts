@@ -7313,6 +7313,68 @@ describe("automations", () => {
   });
 });
 
+describe("an agent that ended its turn to wait", () => {
+  const minute = 60_000;
+  const watch = (checksPending?: boolean, link: Wire = {}) => ({
+    pendingBackgroundTasks: [{ taskId: "pull-request-watch:github.com/o/r#1", kind: "monitor", awaited: true }],
+    pullRequests: [{ number: 1, source: "agent", watch: { checksPending }, ...link }],
+  });
+  const command = (awaited?: boolean) => ({ pendingBackgroundTasks: [{ taskId: "b1", kind: "command", awaited }] });
+
+  /** What an idle sweep does to a VM whose only thread ended its turn `ago` minutes before and waits for `over`. */
+  async function swept(over: Wire, ago = 10) {
+    const context = idleFleet();
+    const vm = await context.fleet.create();
+    await context.fleet.ensure(vm.id);
+    const now = Date.now() + 24 * 60 * minute;
+    const waits = (next: Wire) => void (context.t3.state.shell = { threads: [{ id: "t1", status: "completed", latestRunCompletedAt: new Date(now - ago * minute).toISOString(), ...next }] });
+    waits(over);
+    await context.hub.sweep(now);
+    return { ...context, now, waits, state: () => context.store.vm(vm.id)?.state };
+  }
+
+  test.each<[string, Wire]>([
+    ["a pull request's checks", watch(true)],
+    ["checks T3 has not read yet", watch()],
+    ["a command it awaits", command(true)],
+    ["a job its agent program runs", { pendingBackgroundTasks: [{ taskId: "b1", kind: "background_task" }] }],
+  ])("keeps its VM awake for %s, and a whole idle period after", async (_, over) => {
+    const { hub, now, waits, state } = await swept(over);
+    expect(state()).toBe("ready");
+    waits({});
+    await hub.sweep(now + minute);
+    expect(state()).toBe("ready");
+    await hub.sweep(now + 60 * minute);
+    expect(state()).toBe("sleeping");
+  });
+
+  test.each<[string, Wire]>([
+    ["a review, once the checks ended", watch(false)],
+    ["the merge, once the checks ended", watch(false, { watch: { checksPending: false, until: "merged" } })],
+    ["a pull request dismissed from its stack", { ...watch(true, { source: "stack-dismissed" }), pendingBackgroundTasks: [] }],
+    ["nothing, with a dev server left running", command()],
+  ])("lets its VM sleep while it waits for %s", async (_, over) => {
+    expect((await swept(over)).state()).toBe("sleeping");
+  });
+
+  test.each<[string, Wire]>([
+    ["checks", watch(true)],
+    ["a command", command(true)],
+  ])("lets its VM sleep once it waited 6 hours for %s", async (_, over) => {
+    expect((await swept(over, 6 * 60 - 1)).state()).toBe("ready");
+    expect((await swept(over, 6 * 60)).state()).toBe("sleeping");
+  });
+
+  test("keeps its VM awake when VM Bridge stops", async () => {
+    const { hub, now, waits, state } = await swept(watch(true));
+    await hub.sleepIdle(1_000, now);
+    expect(state()).toBe("ready");
+    waits(watch(false));
+    await hub.sleepIdle(1_000, now);
+    expect(state()).toBe("sleeping");
+  });
+});
+
 describe("tasks on linked machines", () => {
   const later = () => Date.now() + 24 * 60 * 60_000;
   const port = 46672;

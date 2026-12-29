@@ -45,6 +45,7 @@ import { hookPrefix, Webhooks } from "./webhooks.ts";
 import { Workflows } from "./workflows.ts";
 import { syncWorktrees } from "./worktree-sessions.ts";
 import {
+  awaitsResult,
   hasLiveWork,
   inBackground,
   mainThreads,
@@ -2488,7 +2489,7 @@ export class Hub extends EventEmitter<HubEvents> {
   /**
    * Sleeps VMs idle longer than their provider's minutes. The VM's own shell decides: a running
    * turn, queued work, a pending approval, or an automation about to run keeps it awake, and so does an agent running
-   * in OpenCode, or on a linked machine VM Bridge cannot ask. An idle VM still running with older sign-ins restarts T3 to take the new ones, and one about to sleep
+   * in OpenCode, or on a linked machine VM Bridge cannot ask, and one that waits for a job or checks (see `awaitsResult`). An idle VM still running with older sign-ins restarts T3 to take the new ones, and one about to sleep
    * first moves to a newer T3, as nobody waits for it then.
    * A VM the user asked to sleep when done does not wait out the minutes, but waits for its background tasks.
    */
@@ -2600,7 +2601,7 @@ export class Hub extends EventEmitter<HubEvents> {
     const due = this.fleet.stale(vmId) || idle || done || leaving;
     const openCode = due && !hasLiveWork(shell) && ((await this.fleet.openCodeBusy(vmId)) || (await this.workflows.running(vmId)).length > 0);
     if (!openCode && (await this.updateCredentials(vmId, shell))) return;
-    if (hasLiveWork(shell) || openCode || this.runDue(vmId, now) || (due && this.awaitsLinked(vmId, threadsOf(shell)))) {
+    if (hasLiveWork(shell) || awaitsResult(shell, now) || openCode || this.runDue(vmId, now) || (due && this.awaitsLinked(vmId, threadsOf(shell)))) {
       this.fleet.touch(vmId, now);
       this.setBusy(vmId, hasLiveWork(shell));
       await this.fleet.keepAlive(vmId).catch(() => {});
@@ -2708,7 +2709,7 @@ export class Hub extends EventEmitter<HubEvents> {
       this.fleet.connected().map(async (vmId) => {
         if (this.runDue(vmId, now) || (this.fleet.leased(vmId) && !this.savingFiles.has(vmId))) return;
         const shell = await this.fleet.backend(vmId)?.json<Shell>("/api/orchestration/shell").catch(() => null);
-        if (!shell || hasLiveWork(shell) || this.awaitsLinked(vmId, threadsOf(shell))) return;
+        if (!shell || hasLiveWork(shell) || awaitsResult(shell, now) || this.awaitsLinked(vmId, threadsOf(shell))) return;
         // A save could have started while the shell was being read. Recheck other leases after it finishes.
         await this.savingFiles.get(vmId);
         if (this.fleet.leased(vmId)) return;
