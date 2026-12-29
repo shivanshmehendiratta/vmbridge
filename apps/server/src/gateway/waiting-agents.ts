@@ -84,8 +84,9 @@ export class WaitingAgents {
       const at = resumesAt(thread);
       if (at !== null && now >= at - lookEveryMs && this.wake(vm.id, thread.id, `${thread.latestRunId} ${at}`, "an agent's usage limit resets")) return;
     }
-    // VM Bridge started after it slept.
+    // Without one, VM Bridge started after it slept. Kept, as a failed wake moves `lastSleptAt`.
     const readAt = this.readAt.get(vm.id) ?? (vm.lastSleptAt ?? vm.createdAt) - unreadMs;
+    this.readAt.set(vm.id, readAt);
     for (const pull of watched(threads)) {
       const name = `${pull.repository}#${pull.number}`;
       const found = await look(pull.repository, pull.number);

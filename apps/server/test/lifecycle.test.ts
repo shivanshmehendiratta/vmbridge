@@ -7492,6 +7492,20 @@ describe("news on a watched pull request", () => {
     expect(await wakes({ updatedAt: Date.now() + 60_000 })).toBe(true);
   });
 
+  test("tries a failed wake 3 times when VM Bridge started after the VM slept", async () => {
+    const { hub, driver, store, vm } = await asleep();
+    const updatedAt = Date.now();
+    const agents = new WaitingAgents(hub, async () => ({ ...quiet, updatedAt }));
+    let tries = 0;
+    driver.wake = async () => (tries++, Promise.reject(new Error("The provider is down.")));
+    for (let look = 0; look < 5; look++) {
+      await agents.watch();
+      if (look < 3) await until(() => store.vm(vm.id)?.state === "error");
+      store.updateVm(vm.id, { state: "sleeping", lastSleptAt: Date.now() + 10 * 60_000 });
+    }
+    expect(tries).toBe(3);
+  });
+
   test("wakes nothing once the budget is spent, and tries a failed wake 3 times", async () => {
     const { fleet, driver, store, vm, wakes, events } = await asleep();
     const refusal = fleet.refusal;
