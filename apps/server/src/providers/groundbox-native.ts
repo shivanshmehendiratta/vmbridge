@@ -243,10 +243,12 @@ const execId = () => `ex_${crypto.randomUUID().replaceAll("-", "")}`;
 /**
  * Groundbox lists each command's arguments for as long as the VM lives, to everyone in the team, and never its environment.
  * So the command goes in the environment, which it takes back out before it runs, and the arguments are the same for all.
+ * It keeps them in the shell's own arguments meanwhile, so no variable of the command's environment is replaced.
  */
-const runner = `c=$VMBRIDGE_COMMAND; i=$VMBRIDGE_STDIN; unset VMBRIDGE_COMMAND VMBRIDGE_STDIN
-if [ -n "$i" ]; then exec < "$i"; rm -f -- "$i"; fi
-eval "$c"`;
+const runner = `set -- "$VMBRIDGE_COMMAND" "$VMBRIDGE_STDIN"; unset VMBRIDGE_COMMAND VMBRIDGE_STDIN
+if [ -n "$2" ]; then exec < "$2"; rm -f -- "$2"; fi
+eval "set --
+$1"`;
 
 async function execute(api: Http, id: string, input: ExecInput): Promise<ExecResult> {
   const stopped = { exitCode: null, timedOut: true };
@@ -412,7 +414,8 @@ async function execute(api: Http, id: string, input: ExecInput): Promise<ExecRes
   } finally {
     emit("stdout", new Uint8Array(), true);
     emit("stderr", new Uint8Array(), true);
-    if (!("answer" in result)) await discard();
+    // Also after an answer: a command's BASH_ENV can end bash before it takes the file away.
+    await discard();
   }
 }
 
@@ -480,6 +483,19 @@ export function groundboxNative(apiKey: () => string, fetcher: Fetch = (input, i
       } while (cursor !== null);
       return found;
     });
+
+  /** Refused while the snapshot is still being made, and while a new VM still starts from it. */
+  async function dropSnapshot(snapshotId: string): Promise<boolean> {
+    for (const deadline = Date.now() + settleMs; ; ) {
+      try {
+        return (await api.json<Snapshot | undefined>("DELETE", `/snapshots/${snapshotId}`, { repeat: true })) !== undefined;
+      } catch (cause) {
+        if (cause instanceof ApiError && cause.status === 404) return false;
+        if (!(cause instanceof ApiError && cause.status === 409) || Date.now() >= deadline) throw mapError(cause);
+      }
+      await pause(2000);
+    }
+  }
 
   return {
     name: "groundbox",
@@ -616,30 +632,22 @@ export function groundboxNative(apiKey: () => string, fetcher: Fetch = (input, i
         if (options?.expiresInMs) throw fail("Groundbox keeps a snapshot until it is deleted, or 30 days without use.", "unsupported", id);
         const headers = { "idempotency-key": crypto.randomUUID() };
         let snapshot = await api.json<Snapshot>("POST", "/snapshots", { body: { sandbox_id: id, label: "vmbridge" }, headers, repeat: true });
-        for (const deadline = Date.now() + snapshotMs; snapshot.status === "creating"; ) {
-          if (Date.now() >= deadline) {
-            await api.json("DELETE", `/snapshots/${snapshot.id}`, { repeat: true }).catch(() => {});
-            throw fail(`The Groundbox snapshot was not done after ${snapshotMs / 60_000} minutes.`, "timeout", id, true);
+        try {
+          for (const deadline = Date.now() + snapshotMs; snapshot.status === "creating"; ) {
+            if (Date.now() >= deadline) throw fail(`The Groundbox snapshot was not done after ${snapshotMs / 60_000} minutes.`, "timeout", id, true);
+            await pause(500);
+            snapshot = await api.json<Snapshot>("GET", `/snapshots/${snapshot.id}`);
           }
-          await pause(500);
-          snapshot = await api.json<Snapshot>("GET", `/snapshots/${snapshot.id}`);
+        } catch (cause) {
+          // Nobody else knows its ID, so it goes now, or once it is made.
+          await dropSnapshot(snapshot.id).catch(() => {});
+          throw cause;
         }
         if (snapshot.status !== "ready") throw fail(`Groundbox could not save the VM: ${snapshot.error ?? snapshot.status}`, "provider", id);
         return { id: snapshot.id };
       }),
 
-    async deleteSnapshot(snapshotId) {
-      // Refused while a new VM still starts from it.
-      for (const deadline = Date.now() + settleMs; ; ) {
-        try {
-          return (await api.json<Snapshot | undefined>("DELETE", `/snapshots/${snapshotId}`, { repeat: true })) !== undefined;
-        } catch (cause) {
-          if (cause instanceof ApiError && cause.status === 404) return false;
-          if (!(cause instanceof ApiError && cause.status === 409) || Date.now() >= deadline) throw mapError(cause);
-        }
-        await pause(2000);
-      }
-    },
+    deleteSnapshot: dropSnapshot,
 
     /** The hosts Groundbox lets the VM reach. Null: any. */
     reachableHosts: (id: string) => call(id, async () => (await get(id)).allow_hosts),

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { tmpdir } from "node:os";
 import type { ExecInput, OutputChunk } from "@opencoredev/sandbox-sdk/provider";
 import { devboxName, groundboxNative } from "../src/providers/groundbox-native.ts";
 import { providers } from "../src/providers/index.ts";
@@ -134,15 +135,28 @@ describe("Groundbox commands", () => {
     expect(exec_id).toMatch(/^ex_[a-z0-9]{16,32}$/);
   });
 
+  test("the command gets its own environment and no arguments, and its stdin is removed", async () => {
+    const { calls, provider } = fakeGroundbox(() => finished());
+    const command = 'printf "%s|" "$c" "$i" "$#" "${VMBRIDGE_COMMAND-unset}"; cat';
+    await run(provider, { command, env: { c: "kept-c", i: "kept-i" }, stdin: "hello" });
+    const { args, env } = calls.find(isExec)!.body;
+    const stdin = `${tmpdir()}/groundbox-stdin-${crypto.randomUUID()}`;
+    await Bun.write(stdin, "hello");
+    const child = Bun.spawn(args, { env: { PATH: process.env.PATH!, ...env, VMBRIDGE_STDIN: stdin }, stdout: "pipe" });
+    expect(await new Response(child.stdout).text()).toBe("kept-c|kept-i|0|unset|hello");
+    expect(await Bun.file(stdin).exists()).toBe(false);
+    expect(calls.at(-1)).toMatchObject({ method: "DELETE" });
+  });
+
   test("a command whose answer is lost is waited for, and runs once", async () => {
     const { calls, provider } = fakeGroundbox((call) => {
       if (isClaim(call)) return refused(409, "conflict");
       if (isExec(call)) return { lost: true };
-      return call.path.endsWith("/output") ? output("hi\n") : command("exited", 4);
+      return call.path.endsWith("/output") ? output(call.query.get("seq") === "0" ? "hi\n" : "") : command("exited", 4);
     });
     const { result, text } = await run(provider);
     expect(result).toEqual({ exitCode: 4, timedOut: false });
-    expect(text).toContain("hi\n");
+    expect(text).toBe("hi\n");
     expect(calls.filter((call) => isExec(call) && !isClaim(call))).toHaveLength(1);
   });
 
@@ -225,6 +239,19 @@ describe("Groundbox snapshots", () => {
     expect(await good.provider.snapshot("sbx_1", {})).toEqual({ id: "snap_1" });
     const bad = fakeGroundbox(() => ({ json: { id: "snap_1", status: "failed", error: "disk full" } }));
     await expect(bad.provider.snapshot("sbx_1", {})).rejects.toThrow("disk full");
+  });
+
+  test("one whose progress cannot be read is deleted, as nobody else knows its ID", async () => {
+    let deletes = 0;
+    const { calls, provider } = fakeGroundbox((call) => {
+      if (call.method === "GET") return refused(403, "forbidden");
+      // Refused as long as it is being made.
+      if (call.method === "DELETE" && ++deletes === 1) return refused(409, "conflict");
+      return { json: { id: "snap_1", status: "creating", error: null } };
+    });
+    await expect(provider.snapshot("sbx_1", {})).rejects.toMatchObject({ code: "auth" });
+    expect(calls.at(-1)).toMatchObject({ method: "DELETE", path: "/snapshots/snap_1" });
+    expect(deletes).toBe(2);
   });
 
   test("one that is gone is fine to delete", async () => {
