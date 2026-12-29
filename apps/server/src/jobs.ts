@@ -3,7 +3,7 @@ import type { BoatSignIn } from "./providers/boat-sign-in.ts";
 import { watchRunningMs, type Fleet } from "./fleet.ts";
 import type { Hub } from "./gateway/hub.ts";
 import type { LinkedTasks } from "./gateway/linked-tasks.ts";
-import type { PullRequestWatches } from "./gateway/pull-request-watches.ts";
+import { lookEveryMs, type WaitingAgents } from "./gateway/waiting-agents.ts";
 import type { Traffic } from "./traffic.ts";
 import { heartbeatMs, type Usage } from "./usage.ts";
 import type { VmFacts } from "./vm/facts.ts";
@@ -18,8 +18,8 @@ export interface Job {
 }
 
 /** VM Bridge's periodic work. Each run handles its own failures. */
-export function bridgeJobs(deps: { hub: Hub; linkedTasks: LinkedTasks; pullRequestWatches: PullRequestWatches; fleet: Fleet; boat: BoatSignIn; stats: Stats; openCodeSessions: OpenCodeSessions; usage: Usage; budget: Budget; facts: VmFacts; traffic: Traffic }): Job[] {
-  const { hub, linkedTasks, pullRequestWatches, fleet, boat, stats, openCodeSessions, usage, budget, facts, traffic } = deps;
+export function bridgeJobs(deps: { hub: Hub; linkedTasks: LinkedTasks; waitingAgents: WaitingAgents; fleet: Fleet; boat: BoatSignIn; stats: Stats; openCodeSessions: OpenCodeSessions; usage: Usage; budget: Budget; facts: VmFacts; traffic: Traffic }): Job[] {
+  const { hub, linkedTasks, waitingAgents, fleet, boat, stats, openCodeSessions, usage, budget, facts, traffic } = deps;
   let budgetLevel = budget.status().level;
   return [
     {
@@ -34,7 +34,7 @@ export function bridgeJobs(deps: { hub: Hub; linkedTasks: LinkedTasks; pullReque
     // Requests kept for a VM that failed to wake or could not take them yet.
     { name: "webhook requests", everyMs: 15_000, run: () => hub.webhooks.deliverWaiting() },
     { name: "linked tasks", everyMs: 15_000, run: () => linkedTasks.watch() },
-    { name: "watched pull requests", everyMs: 2 * 60_000, run: () => pullRequestWatches.watch() },
+    { name: "waiting agents", everyMs: lookEveryMs, run: () => waitingAgents.watch() },
     // Cheap unless a VM waits for a machine: each second, so the first tries come close to 5 seconds apart.
     { name: "retry waiting VMs", everyMs: 1_000, run: async () => fleet.retryWaiting() },
     // One small query once every saved thread is encrypted, which is after the first minutes on this version.

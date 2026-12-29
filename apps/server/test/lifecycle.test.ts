@@ -18,7 +18,7 @@ import { Clones } from "../src/gateway/clones.ts";
 import { FileTrees } from "../src/gateway/files.ts";
 import { Hub } from "../src/gateway/hub.ts";
 import { LinkedTasks } from "../src/gateway/linked-tasks.ts";
-import { PullRequestWatches } from "../src/gateway/pull-request-watches.ts";
+import { WaitingAgents } from "../src/gateway/waiting-agents.ts";
 import type { PullRequestNews } from "../src/github.ts";
 import { Rpc, type RpcClient } from "../src/gateway/rpc.ts";
 import { projectRoot } from "../src/gateway/paths.ts";
@@ -7420,9 +7420,13 @@ describe("news on a watched pull request", () => {
   async function asleep(pull: Wire = link(), thread: Wire = {}) {
     const context = idleFleet();
     const { fleet, hub, store, t3, events } = context;
+    const asked: string[] = [];
+    const github = { found: { ...quiet } as PullRequestNews | null };
+    const watches = new WaitingAgents(hub, async (repository, number) => (asked.push(`${repository}#${number}`), github.found));
     const vm = await fleet.create();
     await fleet.ensure(vm.id);
-    t3.state.shell = { threads: [{ id: "t1", status: "completed", pullRequests: [pull], ...thread }] };
+    const threads = ["t1", "t2"].map((id) => ({ id, status: "completed", pullRequests: [pull], ...thread }));
+    t3.state.shell = { threads };
     const sleeps = async () => {
       store.updateVm(vm.id, { lastActivityAt: 0 });
       await hub.sweep();
@@ -7430,16 +7434,13 @@ describe("news on a watched pull request", () => {
       events.length = 0;
     };
     await sleeps();
-    const asked: string[] = [];
-    const github = { found: { ...quiet } as PullRequestNews | null };
-    const watches = new PullRequestWatches(hub, async (repository, number) => (asked.push(`${repository}#${number}`), github.found));
     /** Looks once, and answers whether that woke the VM. */
     const wakes = async (found: Partial<PullRequestNews> | null) => {
       github.found = found && { ...quiet, ...found };
       await watches.watch();
       if (store.vm(vm.id)?.state === "sleeping") return false;
-      await until(() => Boolean(fleet.backend(vm.id)));
-      return true;
+      await until(() => Boolean(fleet.backend(vm.id)) || store.vm(vm.id)?.state === "error");
+      return Boolean(fleet.backend(vm.id));
     };
     return { ...context, vm, asked, wakes, sleeps };
   }
@@ -7460,7 +7461,7 @@ describe("news on a watched pull request", () => {
     expect(await wakes(found)).toBe(false);
   });
 
-  test("lets the VM sleep while nothing is new", async () => {
+  test("lets the VM sleep while nothing is new, and asks once for two threads", async () => {
     const { wakes, asked } = await asleep(link({ failedChecks: ["test"] }));
     expect(await wakes({ checks: "failing", updatedAt: Date.now() - 60 * 60_000 })).toBe(false);
     expect(await wakes({ checks: "running" })).toBe(false);
@@ -7484,6 +7485,13 @@ describe("news on a watched pull request", () => {
     expect(asked).toEqual([]);
   });
 
+  test("wakes the VM for what came while it was still stopping", async () => {
+    const { store, vm, wakes } = await asleep();
+    // The provider took 10 minutes to stop it.
+    store.updateVm(vm.id, { lastSleptAt: Date.now() + 10 * 60_000 });
+    expect(await wakes({ updatedAt: Date.now() + 60_000 })).toBe(true);
+  });
+
   test("wakes nothing once the budget is spent, and tries a failed wake 3 times", async () => {
     const { fleet, driver, store, vm, wakes, events } = await asleep();
     const refusal = fleet.refusal;
@@ -7492,9 +7500,12 @@ describe("news on a watched pull request", () => {
     fleet.refusal = refusal;
     let tries = 0;
     driver.wake = async () => (tries++, Promise.reject(new Error("The provider is down.")));
+    const updatedAt = Date.now();
     for (let look = 0; look < 5; look++) {
-      await wakes({ open: false }).catch(() => {});
+      await wakes({ updatedAt });
       await until(() => !fleet.backend(vm.id) && ["sleeping", "error"].includes(store.vm(vm.id)!.state));
+      // Each one ends in a sleep of its own.
+      store.updateVm(vm.id, { lastSleptAt: Date.now() + 10 * 60_000 });
     }
     expect(tries).toBe(3);
     expect(events).not.toContain("wake");
@@ -7510,47 +7521,59 @@ describe("an agent that hit its usage limit", () => {
   async function asleep(...threads: Wire[]) {
     const context = idleFleet();
     const { fleet, hub, store, t3 } = context;
+    const agents = new WaitingAgents(hub, async () => null);
     const vm = await fleet.create();
     await fleet.ensure(vm.id);
     t3.state.shell = { threads } as Shell;
-    store.updateVm(vm.id, { lastActivityAt: 0 });
-    await hub.sweep();
-    expect(store.vm(vm.id)?.state).toBe("sleeping");
-    /** Whether the VM is awake after a sweep at that time. */
-    const awakeAt = async (now: number) => {
+    const sleeps = async (now?: number) => {
+      store.updateVm(vm.id, { lastActivityAt: 0 });
       await hub.sweep(now);
-      if (store.vm(vm.id)?.state === "sleeping") return false;
-      await until(() => Boolean(fleet.backend(vm.id)));
-      return true;
+      return store.vm(vm.id)?.state === "sleeping";
     };
-    return { ...context, vm, awakeAt };
+    expect(await sleeps()).toBe(true);
+    /** Whether looking at that time wakes the VM. */
+    const wakesAt = async (now: number) => {
+      await agents.watch(now);
+      if (store.vm(vm.id)?.state === "sleeping") return false;
+      await until(() => Boolean(fleet.backend(vm.id)) || store.vm(vm.id)?.state === "error");
+      return Boolean(fleet.backend(vm.id));
+    };
+    return { ...context, vm, sleeps, wakesAt };
   }
 
-  test("wakes its VM as the limit resets, and holds it awake for T3 to go on", async () => {
+  test("wakes its VM as the limit resets, once, and holds it awake for T3 to go on", async () => {
     const resetAt = Date.now() + 5 * 60 * minute;
-    // One T3 did not go on with does not hide the next.
-    const { hub, store, vm, awakeAt } = await asleep(limited(Date.now() - 60 * minute), { ...limited(resetAt), id: "t2" });
-    expect(await awakeAt(resetAt - 10 * minute)).toBe(false);
-    expect(await awakeAt(resetAt - minute)).toBe(true);
-    store.updateVm(vm.id, { lastActivityAt: 0 });
-    await hub.sweep(resetAt + minute);
-    expect(store.vm(vm.id)?.state).toBe("ready");
-    // It did not go on: the VM sleeps, and does not wake for that again.
-    store.updateVm(vm.id, { lastActivityAt: 0 });
-    await hub.sweep(resetAt + 10 * minute);
-    expect(store.vm(vm.id)?.state).toBe("sleeping");
+    const { sleeps, wakesAt } = await asleep(limited(resetAt));
+    expect(await wakesAt(resetAt - 10 * minute)).toBe(false);
+    expect(await wakesAt(resetAt - minute)).toBe(true);
+    expect(await sleeps(resetAt + minute)).toBe(false);
+    // It did not go on.
+    expect(await sleeps(resetAt + 10 * minute)).toBe(true);
+    expect(await wakesAt(resetAt + 12 * minute)).toBe(false);
+  });
+
+  test("wakes its VM when the limit reset while it was still stopping, and tries a failed wake again", async () => {
+    const resetAt = Date.now() + 3 * minute;
+    const { store, vm, driver, wakesAt } = await asleep(limited(resetAt));
+    store.updateVm(vm.id, { lastSleptAt: resetAt + minute });
+    const { wake } = driver;
+    driver.wake = async () => Promise.reject(new Error("The provider is down."));
+    expect(await wakesAt(resetAt + 2 * minute)).toBe(false);
+    expect(store.vm(vm.id)?.state).toBe("error");
+    driver.wake = wake;
+    expect(await wakesAt(resetAt + 4 * minute)).toBe(true);
   });
 
   test("lets its VM sleep when T3 will not go on by itself", async () => {
     const resetAt = Date.now() + 60 * minute;
-    const { awakeAt } = await asleep(
+    const { wakesAt } = await asleep(
       limited(resetAt, { autoResume: false }),
       { ...limited(resetAt, { runId: "r0" }), id: "t2" },
       { ...limited(resetAt, {}, { settledOverride: "settled" }), id: "t3" },
       { ...limited(resetAt, {}, { snoozedUntil: new Date(resetAt + 60 * minute).toISOString() }), id: "t4" },
     );
-    expect(await awakeAt(resetAt)).toBe(false);
-    expect(await awakeAt(resetAt + 59 * minute)).toBe(true);
+    expect(await wakesAt(resetAt)).toBe(false);
+    expect(await wakesAt(resetAt + 59 * minute)).toBe(true);
   });
 });
 

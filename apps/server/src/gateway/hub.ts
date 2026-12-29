@@ -1658,15 +1658,9 @@ export class Hub extends EventEmitter<HubEvents> {
     return times.length ? Math.min(...times) : null;
   }
 
-  /** When T3 first goes on, later than `after`, with a thread on a VM whose agent hit its usage limit. Null when no thread waits for that. */
-  private nextResume(vmId: string, after: number): number | null {
-    const times = this.vmThreads(vmId).flatMap((thread) => resumesAt(thread) ?? []).filter((at) => at > after);
-    return times.length ? Math.min(...times) : null;
-  }
-
   /** An automation, workflow or limited thread on this awake VM goes on soon, or was due moments ago and T3 is about to start it. */
   private runDue(vmId: string, now: number) {
-    return [this.nextRun(vmId), this.workflows.nextRun(vmId), this.nextResume(vmId, now - scheduleLeadMs)].some((next) => next !== null && now >= next - scheduleLeadMs && now < next + scheduleLeadMs);
+    return [this.nextRun(vmId), this.workflows.nextRun(vmId), ...this.vmThreads(vmId).map(resumesAt)].some((next) => next !== null && now >= next - scheduleLeadMs && now < next + scheduleLeadMs);
   }
 
   /** The VM owning a scheduled task request. A new task goes with its thread or project. */
@@ -2520,13 +2514,12 @@ export class Hub extends EventEmitter<HubEvents> {
       const needsOpenCode = openCode !== null && now >= openCode - scheduleLeadMs && (attempt?.at !== openCode || (!attempt.running && attempt.failures < 3));
       const free = isFree(vm.provider);
       const workflow = vm.state === "sleeping" && this.workflows.due(vm.id, now, () => free || !this.budget || this.budget.allowsEarlyWake());
-      const resume = vm.state === "sleeping" && due(this.nextResume(vm.id, vm.lastSleptAt ?? 0));
-      const wake = vm.state === "sleeping" && (needsOpenCode || workflow || resume || due(this.nextRun(vm.id)));
+      const wake = vm.state === "sleeping" && (needsOpenCode || workflow || due(this.nextRun(vm.id)));
       if (vm.own?.thread && !this.fleet.reserved(vm.id)) this.wakeFinished(vm);
       const retry = vm.state === "error" && !this.fleet.waitingForMachine(vm.id);
       const start = needsOpenCode && (vm.state === "ready" || vm.state === "busy" || retry);
       if ((wake || start) && (free || !this.budget?.refusal())) {
-        if (vm.state === "sleeping") this.traffic.record({ kind: "system", operation: resume ? "Waking VM: an agent's usage limit resets" : "Waking VM for an automation", vmId: vm.id });
+        if (vm.state === "sleeping") this.traffic.record({ kind: "system", operation: "Waking VM for an automation", vmId: vm.id });
         // machine starts T3 too, but a slow or failed T3 connection must not block OpenCode.
         if (needsOpenCode) {
           const current = attempt?.at === openCode ? attempt : { at: openCode, failures: 0, running: false };

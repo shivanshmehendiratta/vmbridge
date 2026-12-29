@@ -258,7 +258,7 @@ async function serveBridge(options: StartOptions, publicUrl: string | null, dir:
       if (!migrated) markMigrated();
     },
   });
-  const { settings, key: encryptionKey, secrets, traffic, skills, fleet, boat, stats, openCodeSessions, usage, budget, facts, hub, linkedTasks, pullRequestWatches, moves, gateway, commands, opencode, ports, auth } = bridge;
+  const { settings, key: encryptionKey, secrets, traffic, skills, fleet, boat, stats, openCodeSessions, usage, budget, facts, hub, linkedTasks, waitingAgents, moves, gateway, commands, opencode, ports, auth } = bridge;
   auth.isPublic = () => publicUrl !== null || settings.get("cloudflareTunnel").enabled;
   clearOldThreads(db, settings, bridge.store);
   // Defined before the server starts listening; its listener only opens once the tunnel is on.
@@ -446,7 +446,7 @@ async function serveBridge(options: StartOptions, publicUrl: string | null, dir:
   void compact.run();
   if (compiled) void release.job.run();
   const stopJobs = runJobs([
-    ...bridgeJobs({ hub, linkedTasks, pullRequestWatches, fleet, boat, stats, openCodeSessions, usage, budget, facts, traffic }),
+    ...bridgeJobs({ hub, linkedTasks, waitingAgents, fleet, boat, stats, openCodeSessions, usage, budget, facts, traffic }),
     localSkills,
     { name: "Capy sandboxes", everyMs: 120_000, run: () => capySandboxes.maintain(capy.status().state === "running") },
     compact,

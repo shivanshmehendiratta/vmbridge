@@ -143,7 +143,7 @@ export const awaitsJob = (shell: Shell, now: number) =>
 /**
  * An agent ended its turn, and what it waits for goes on only while its VM is awake: a background job, a loop, or the
  * checks of a pull request, which T3 on the VM reads. T3 keeps a computer awake for the same, but not for loops (its
- * `KeepAwake.ts`). News on a pull request after its checks wakes the VM (see `PullRequestWatches`).
+ * `KeepAwake.ts`). News on a pull request after its checks wakes the VM (see `WaitingAgents`).
  */
 export const awaitsResult = (shell: Shell, now: number) =>
   awaitsJob(shell, now) || threadsOf(shell).some((thread) => loops(thread) || (endedLately(thread, now) && checksRun(thread)));
