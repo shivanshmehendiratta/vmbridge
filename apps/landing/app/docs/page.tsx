@@ -540,9 +540,9 @@ npm install -g --prefix ~/.local vercel`}</Block>
                 readable in T3 Code while it sleeps.
               </p>
               <p>
-                An agent can end its turn and wait for a background job, or for the checks of a pull request it watches. Its VM stays awake until they
-                finish, for up to 6 hours after the turn. While only a review or the merge is left, the VM sleeps. So does one where just a dev server
-                runs.
+                An agent can end its turn and wait for a background job, or for the checks of a pull request it watches. Its VM counts as in use until
+                they finish, for up to 6 hours after the turn. While only a review or the merge is left, the VM sleeps. So does one where just a dev
+                server runs.
               </p>
               <p>
                 You can also put a VM to sleep in the dashboard. While an agent works on it, <strong>Sleep when done</strong> waits for the work and any

@@ -7326,7 +7326,8 @@ describe("an agent that ended its turn to wait", () => {
     const context = idleFleet();
     const vm = await context.fleet.create();
     await context.fleet.ensure(vm.id);
-    const now = Date.now() + 24 * 60 * minute;
+    const now = Date.now();
+    context.store.updateVm(vm.id, { lastActivityAt: 0 });
     const waits = (next: Wire) => void (context.t3.state.shell = { threads: [{ id: "t1", status: "completed", latestRunCompletedAt: new Date(now - ago * minute).toISOString(), ...next }] });
     waits(over);
     await context.hub.sweep(now);
@@ -7361,8 +7362,23 @@ describe("an agent that ended its turn to wait", () => {
     ["checks", watch(true)],
     ["a command", command(true)],
   ])("lets its VM sleep once it waited 6 hours for %s", async (_, over) => {
-    expect((await swept(over, 6 * 60 - 1)).state()).toBe("ready");
     expect((await swept(over, 6 * 60)).state()).toBe("sleeping");
+    // One awake until then has its idle minutes first.
+    const { hub, store, now, waits, state } = await swept(over, 6 * 60 - 1);
+    waits({ ...over, latestRunCompletedAt: new Date(now - 6 * 60 * minute).toISOString() });
+    await hub.sweep();
+    expect(state()).toBe("ready");
+    store.updateVm(store.vms()[0]!.id, { lastActivityAt: 0 });
+    await hub.sweep();
+    expect(state()).toBe("sleeping");
+  });
+
+  test("keeps its VM awake when the wait starts while its threads are saved for a sleep", async () => {
+    const { hub, now, waits, state } = await swept(watch(true));
+    waits({});
+    hub.keepFiles = async () => waits(command(true));
+    await hub.sweep(now + 60 * minute);
+    expect(state()).toBe("ready");
   });
 
   test("keeps its VM awake when VM Bridge stops", async () => {

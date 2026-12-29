@@ -2899,13 +2899,13 @@ export class Hub extends EventEmitter<HubEvents> {
 
   /**
    * Keeps what an idle VM has for while it is away. Answers what its T3 lists now, or null when work started meanwhile.
-   * `usedAt` is when it was last used as whoever found it idle read it. With `leave`, background tasks count as work too.
+   * `usedAt` is when it was last used as whoever found it idle read it. `waits` says whether a thread waits for something this would stop.
    */
-  private async settle(vmId: string, live: Backend, shell: Shell, usedAt: number | null | undefined, leave = false) {
+  private async settle(vmId: string, live: Backend, shell: Shell, usedAt: number | null | undefined, waits: (latest: Shell) => boolean = () => false) {
     await this.keepForAway(vmId, live, shell);
     // Caching took a while: work may have started on the VM meanwhile.
     const latest = await live.json<Shell>("/api/orchestration/shell");
-    if (hasLiveWork(latest) || (leave && threadsOf(latest).some(inBackground)) || (await this.fleet.openCodeBusy(vmId)) || (await this.workflows.running(vmId)).length) return null;
+    if (hasLiveWork(latest) || waits(latest) || (await this.fleet.openCodeBusy(vmId)) || (await this.workflows.running(vmId)).length) return null;
     // A prompt or a key that came after an agent was asked is work it did not know of.
     if (this.store.vm(vmId)?.lastActivityAt !== usedAt) return null;
     const own = this.owned(vmId, latest);
@@ -2918,12 +2918,14 @@ export class Hub extends EventEmitter<HubEvents> {
 
   /**
    * Puts an idle VM to sleep, saving its changed threads first so they stay readable. `usedAt` is when it was last used
-   * as whoever found it idle read it. With `leave`, it also leaves its machine (see `Fleet.sleep`). Answers whether it sleeps.
+   * as whoever found it idle read it. With `leave`, it also leaves its machine (see `Fleet.sleep`), but not while any
+   * background task runs. Answers whether it sleeps.
    */
   private async sleepVm(vmId: string, known?: Shell, usedAt = this.store.vm(vmId)?.lastActivityAt, leave = false) {
     const shell = known ?? (await this.fleet.backend(vmId)?.json<Shell>("/api/orchestration/shell").catch(() => null));
     if (!shell || hasLiveWork(shell) || this.fleet.leased(vmId)) return false;
-    const slept = await this.fleet.sleep(vmId, async (live) => (await this.settle(vmId, live, shell, usedAt, leave)) !== null, leave).catch(() => false);
+    const waits = (latest: Shell) => awaitsResult(latest, Date.now()) || (leave && threadsOf(latest).some(inBackground));
+    const slept = await this.fleet.sleep(vmId, async (live) => (await this.settle(vmId, live, shell, usedAt, waits)) !== null, leave).catch(() => false);
     this.bump();
     this.emit("shell");
     return slept;
