@@ -3027,7 +3027,7 @@ export class Fleet extends EventEmitter<FleetEvents> {
    */
   private autoWakeSize(vm: VmRow): VmShape | null {
     if (!vm.checkpoint) return null;
-    const peaks = [this.store.peaks().get(vm.id)?.memory?.used, ...this.projectsOn(vm.id).map(({ id }) => this.store.projectMemory(id)?.peakBytes)].filter((peak) => peak !== undefined);
+    const peaks = [this.store.memoryPeak(vm.id), ...this.projectsOn(vm.id).map(({ id }) => this.store.projectMemory(id)?.peakBytes)].filter((peak) => peak !== undefined);
     if (!peaks.length) return null;
     const { sizes } = providers[vm.provider];
     const current = sizeOf(vm.provider, vm.size);

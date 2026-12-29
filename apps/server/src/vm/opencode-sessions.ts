@@ -121,6 +121,7 @@ const usefulBranch = (worktree: { name: string; branch: string }) => worktree.br
  */
 export function describeOpenCodeSessions(sessions: readonly OpenCodeSession[], vmId: string, store: Pick<Store, "projects" | "openCodeWorktrees">) {
   const described: Omit<VmOpenCodeSession, "pullRequest">[] = [];
+  if (!sessions.length) return described;
   const projects = store.projects().flatMap((project) => {
     const checkout = project.vms.find((entry) => entry.vmId === vmId)?.checkoutPath;
     return checkout ? [{ project, checkout, worktrees: store.openCodeWorktrees(project.id).filter((row) => row.vmId === vmId) }] : [];

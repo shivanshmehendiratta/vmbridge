@@ -426,3 +426,15 @@ test("a provider hears of a month of trouble with its machines, newest first, an
     { at: now - 2 * day, machine: "m7i.xlarge", zone: "use1-az1", kind: "no_capacity" },
   ]);
 });
+
+test("spot history keeps events separate by VM and includes the start of the window", () => {
+  const store = new Store(openDatabase(":memory:"), testEncryption);
+  const vm = { id: "a", provider: "aws", size: "4x16" } as const;
+  store.recordVmEvent(vm, "reclaim", null, 1);
+  store.recordVmEvent(vm, "no_capacity", null, 2);
+  store.recordVmEvent({ ...vm, id: "b" }, "reclaim", null, 3);
+  store.recordVmEvent(vm, "at_risk", null, 4);
+  const events = store.spotEvents(2);
+  expect(events.get("a")).toEqual({ reclaims: [], noCapacity: [2] });
+  expect(events.get("b")).toEqual({ reclaims: [3], noCapacity: [] });
+});

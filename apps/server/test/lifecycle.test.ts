@@ -1603,7 +1603,7 @@ describe("machines that stop and start without VM Bridge", () => {
     await until(() => recorded.some((event) => event.operation === "Save threads before the VM is taken back"));
     expect(recorded.find((event) => event.operation === "Save threads before the VM is taken back")?.status).toBe("ok");
     expect(notices).toEqual([`${providers.boxd.label} is taking ${vm.name} back`]);
-    expect(store.vmEventTimes(vm.id, "reclaim", 0)).toHaveLength(1);
+    expect(store.spotEvents(0).get(vm.id)?.reclaims).toHaveLength(1);
     // Not asked again while AWS takes it.
     await fleet.watchReclaims();
     expect(asked).toHaveLength(2);
@@ -1618,8 +1618,8 @@ describe("machines that stop and start without VM Bridge", () => {
     store.setThreadVm("t1", vm.id);
     expect(hub.holdsMessage({ type: "message.dispatch", threadId: "t1" })).toBe(true);
     expect(hub.holdsMessage({ type: "thread.settle", threadId: "t1" })).toBe(false);
-    expect(store.vmEventTimes(vm.id, "reclaim", 0)).toHaveLength(1);
-    expect(store.vmEventTimes(vm.id, "no_capacity", 0)).toEqual([]);
+    expect(store.spotEvents(0).get(vm.id)?.reclaims).toHaveLength(1);
+    expect(store.spotEvents(0).get(vm.id)?.noCapacity).toEqual([]);
 
     // The reconnect has to be refused first, or it takes the working wake below and nothing is left to tell.
     await until(() => fleet.waitingForMachine(vm.id));
@@ -1645,7 +1645,7 @@ describe("machines that stop and start without VM Bridge", () => {
     await Bun.sleep(5);
     fleet.retryWaiting(Date.now() + 5_000);
     await Bun.sleep(5);
-    expect(store.vmEventTimes(vm.id, "no_capacity", 0)).toHaveLength(1);
+    expect(store.spotEvents(0).get(vm.id)?.noCapacity).toHaveLength(1);
     // Nor do its tries fill the VM's latest starts.
     expect(store.starts(vm.id).map((entry) => [entry.kind, entry.error === null])).toEqual([["wake", false], ["start", true], ["create", true]]);
   });
@@ -1778,7 +1778,7 @@ describe("machines that stop and start without VM Bridge", () => {
     await fleet.watchReclaims();
     await until(() => recorded.some((event) => event.operation === "Save threads before the VM is taken back"));
     await fleet.watchReclaims();
-    expect(store.vmEventTimes(vm.id, "reclaim", 0)).toHaveLength(1);
+    expect(store.spotEvents(0).get(vm.id)?.reclaims).toHaveLength(1);
     expect(events).toEqual(["create", "wake"]);
   });
 
@@ -2404,7 +2404,7 @@ describe("a provider with no room to wake a VM", () => {
     fleet.on("notice", (notice) => notices.push(notice.title));
     await expect(fleet.ensure(vm.id)).rejects.toThrow("no room");
     expect(store.vm(vm.id)?.error).toBe("Cubicle has no room for this VM right now. VM Bridge keeps trying and tells you when it is up.");
-    expect(store.vmEventTimes(vm.id, "no_capacity", 0)).toEqual([]);
+    expect(store.spotEvents(0).has(vm.id)).toBe(false);
 
     driver.wake = wake;
     fleet.retryWaiting(Date.now() + 5_000);

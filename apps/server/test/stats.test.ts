@@ -126,6 +126,9 @@ describe("highest use over the last week", () => {
     store.raisePeak("a", memory(1), 0.1, noon + 6 * day);
     expect(store.peaks(noon + 6 * day).get("a")).toEqual({ memory: memory(3), cpu: 0.9 });
     expect(store.peaks(noon + 7 * day).get("a")).toEqual({ memory: memory(1), cpu: 0.1 });
+    expect(store.memoryPeak("a", noon + 6 * day)).toBe(3 * gib);
+    expect(store.memoryPeak("a", noon + 7 * day)).toBe(gib);
+    expect(store.memoryPeak("a", noon + 20 * day)).toBeUndefined();
     // A VM that slept all week has none, and the old day goes with the next reading.
     expect(store.peaks(noon + 20 * day).size).toBe(0);
     store.raisePeak("a", memory(1), 0.1, noon + 7 * day);

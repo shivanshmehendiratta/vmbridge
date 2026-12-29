@@ -1278,6 +1278,7 @@ export class Admin {
     // How long each VM was awake in the last week, for how likely its provider is to take it back.
     const now = Date.now();
     const peaks = store.peaks(now);
+    const spotEvents = store.spotEvents(now - spotRiskWindowMs);
     const awakeMs = new Map<string, number>();
     for (const interval of this.deps.usage.intervals(now - spotRiskWindowMs, now, now)) {
       if (interval.state === "awake") awakeMs.set(interval.vmId, (awakeMs.get(interval.vmId) ?? 0) + interval.endedAt - interval.startedAt);
@@ -1357,8 +1358,7 @@ export class Admin {
           problem: problems.vms.get(vm.id) ?? null,
           spotRisk: spotRisk(
             {
-              reclaims: store.vmEventTimes(vm.id, "reclaim", now - spotRiskWindowMs),
-              noCapacity: store.vmEventTimes(vm.id, "no_capacity", now - spotRiskWindowMs),
+              ...(spotEvents.get(vm.id) ?? { reclaims: [], noCapacity: [] }),
               awakeMs: awakeMs.get(vm.id) ?? 0,
             },
             vm.spotCapacity,

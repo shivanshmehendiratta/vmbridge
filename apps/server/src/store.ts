@@ -1043,11 +1043,20 @@ export class Store extends EventEmitter<{ openCodeRevoked: [projectId: string] }
       .map((row) => row.ms);
   }
 
-  /** When each of a VM's events of `kind` happened, from `from` on, oldest first. */
-  vmEventTimes(vmId: string, kind: VmEventKind, from: number): number[] {
-    return this.db
-      .all<{ at: number }>("SELECT at FROM vm_events WHERE vm_id = ? AND kind = ? AND at >= ? ORDER BY at", vmId, kind, from)
-      .map((row) => row.at);
+  /** Read the dashboard's spot history once for all VMs, oldest first. */
+  spotEvents(from: number) {
+    const events = new Map<string, { reclaims: number[]; noCapacity: number[] }>();
+    const rows = this.db.all<{ vmId: string; kind: "reclaim" | "no_capacity"; at: number }>(
+      "SELECT vm_id AS vmId, kind, at FROM vm_events WHERE at >= ? AND kind IN ('reclaim', 'no_capacity') ORDER BY at",
+      from,
+    );
+    for (const { vmId, kind, at } of rows) {
+      const history = events.get(vmId) ?? { reclaims: [], noCapacity: [] };
+      if (kind === "reclaim") history.reclaims.push(at);
+      else history.noCapacity.push(at);
+      events.set(vmId, history);
+    }
+    return events;
   }
 
   vmEvents(from: number, to: number): VmEvent[] {
@@ -1129,6 +1138,14 @@ export class Store extends EventEmitter<{ openCodeRevoked: [projectId: string] }
       vmId, day, top?.used ?? known?.used ?? null, top?.total ?? known?.total ?? null, topCpu ?? known?.cpu ?? null,
     );
     this.db.run("DELETE FROM vm_peaks WHERE day <= ?", day - peakDays);
+  }
+
+  /** The peak for sizing one VM, without loading the whole fleet's readings. */
+  memoryPeak(vmId: string, now = Date.now()) {
+    return this.db.one<{ used: number | null }>(
+      "SELECT MAX(memory_used) AS used FROM vm_peaks WHERE vm_id = ? AND day > ?",
+      vmId, Math.floor(now / dayMs) - peakDays,
+    )?.used ?? undefined;
   }
 
   /** Each VM's highest readings of the last `peakDays` days, today included. */
