@@ -664,6 +664,10 @@ npm install -g --prefix ~/.local vercel`}</Block>
                     command history.
                   </>,
                   <>
+                    <strong>Groundbox</strong> saves memory when a VM sleeps, so T3 keeps running through a wake. The price is for the vCPUs alone,
+                    with 4 GB of memory for each. It needs a paid plan, as the free one ends every VM after an hour.
+                  </>,
+                  <>
                     <strong>AWS</strong> runs VMs on EC2 spot instances in your own account, in one region. Accounts has a command for AWS
                     CloudShell that makes a key with only the permissions VM Bridge needs. VM Bridge picks the machine for each repository: 2 vCPU
                     and 8 GB at first, later as much memory as it was seen to need, and a bigger one if it runs out. It takes the cheapest
