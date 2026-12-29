@@ -87,6 +87,10 @@ export class WaitingAgents {
   }
 
   private async check(vm: VmRow, now: number, look: Look) {
+    const kept = this.kept(vm.id).readAt;
+    // A VM that slept before VM Bridge kept this has none. Kept before any wake, as a failed one moves `lastSleptAt`.
+    const readAt = kept ?? (vm.lastSleptAt ?? vm.createdAt) - unreadMs;
+    if (kept === undefined) this.keep(vm.id, { readAt });
     for (const thread of this.hub.vmThreads(vm.id)) {
       const at = resumesAt(thread);
       if (at !== null && now >= at - lookEveryMs && this.wake(vm.id, thread.id, `${thread.latestRunId} ${at}`, "an agent's usage limit resets")) return;
@@ -94,8 +98,6 @@ export class WaitingAgents {
     const nameOf = ({ repository, number }: Watched) => `${repository}#${number}`;
     const found = new Map<string, PullRequestNews | null>();
     for (const pull of watched(this.hub.vmThreads(vm.id))) found.set(nameOf(pull), await look(pull.repository, pull.number));
-    // A VM that slept before VM Bridge kept this has none.
-    const readAt = this.kept(vm.id).readAt ?? (vm.lastSleptAt ?? vm.createdAt) - unreadMs;
     // Read again, as someone may have settled a thread while GitHub was asked.
     for (const pull of watched(this.hub.vmThreads(vm.id))) {
       const name = nameOf(pull);

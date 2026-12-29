@@ -7492,8 +7492,9 @@ describe("news on a watched pull request", () => {
     expect(await wakes({ updatedAt: Date.now() + 60_000 })).toBe(true);
   });
 
-  test("remembers what is unread and what it woke for when VM Bridge restarts", async () => {
+  test.each([true, false])("remembers what is unread and what it woke for when VM Bridge restarts (VM slept on this version: %p)", async (kept) => {
     const { fleet, hub, driver, store, vm, sleeps } = await asleep();
+    if (!kept) store.saveSnapshot(vm.id, "agent_wakes", null);
     const updatedAt = Date.now();
     const restarted = () => new WaitingAgents(hub, async () => ({ ...quiet, updatedAt }));
     const { wake } = driver;
