@@ -751,6 +751,8 @@ export const migrations = [
     PRIMARY KEY (vm_id, key, thread_id)
   );
   `,
+  // What VM Bridge woke a VM for on its agents' behalf, which a restart must not forget (see `WaitingAgents`).
+  `ALTER TABLE vm_snapshots ADD COLUMN agent_wakes TEXT;`,
 ];
 
 /**

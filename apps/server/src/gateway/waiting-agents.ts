@@ -39,29 +39,37 @@ function isNews({ watch }: Watched, found: PullRequestNews, readAt: number) {
 
 type Look = (repository: string, number: number) => Promise<PullRequestNews | null>;
 
+/** Kept with each VM, as VM Bridge can restart while it sleeps. */
+interface Kept {
+  /**
+   * Until when T3 surely read its pull requests, while the VM is away. Not the VM's `lastSleptAt`: a sleep can take
+   * minutes after T3 stopped, and a failed wake ends in a sleep of its own.
+   */
+  readAt?: number;
+  /** The wakes for each thing waited for, and what it was then, so that one T3 has no use for does not wake the VM again. */
+  wakes: Record<string, { news: string; count: number }>;
+}
+
 /**
  * What agents wait for while their VM sleeps, which only T3 on that VM looks at: news on a pull request, such as a merge,
  * a review or checks that ended, and the reset of a usage limit. VM Bridge looks in its place and wakes the VM. T3 there
  * then decides what the agent hears.
  */
 export class WaitingAgents {
-  /** The wakes for each thing waited for, and what it was then, so that one T3 has no use for does not wake a VM again. */
-  private readonly wakes = new Map<string, { news: string; count: number }>();
-  /**
-   * Until when T3 on each VM that is away surely read its pull requests. Not the VM's `lastSleptAt`: a sleep can take
-   * minutes after T3 stopped, and a failed wake counts as a new one.
-   */
-  private readonly readAt = new Map<string, number>();
-
   constructor(
     private readonly hub: Hub,
     private readonly look: Look,
   ) {
-    hub.on("awake", (vmId) => this.readAt.delete(vmId));
-    hub.on("offline", (vmId) => {
-      if (!this.readAt.has(vmId)) this.readAt.set(vmId, Date.now() - unreadMs);
-      if (!hub.store.vm(vmId)) this.readAt.delete(vmId);
-    });
+    hub.on("awake", (vmId) => this.keep(vmId, { readAt: undefined }));
+    hub.on("offline", (vmId) => this.keep(vmId, { readAt: this.kept(vmId).readAt ?? Date.now() - unreadMs }));
+  }
+
+  private kept(vmId: string): Kept {
+    return this.hub.store.snapshot<Kept>(vmId, "agent_wakes") ?? { wakes: {} };
+  }
+
+  private keep(vmId: string, changes: Partial<Kept>) {
+    if (this.hub.store.vm(vmId)) this.hub.store.saveSnapshot(vmId, "agent_wakes", { ...this.kept(vmId), ...changes });
   }
 
   /** Wakes each VM that is away and has what one of its agents waits for. */
@@ -79,35 +87,37 @@ export class WaitingAgents {
   }
 
   private async check(vm: VmRow, now: number, look: Look) {
-    const threads = this.hub.vmThreads(vm.id);
-    for (const thread of threads) {
+    for (const thread of this.hub.vmThreads(vm.id)) {
       const at = resumesAt(thread);
       if (at !== null && now >= at - lookEveryMs && this.wake(vm.id, thread.id, `${thread.latestRunId} ${at}`, "an agent's usage limit resets")) return;
     }
-    // Without one, VM Bridge started after it slept. Kept, as a failed wake moves `lastSleptAt`.
-    const readAt = this.readAt.get(vm.id) ?? (vm.lastSleptAt ?? vm.createdAt) - unreadMs;
-    this.readAt.set(vm.id, readAt);
-    for (const pull of watched(threads)) {
-      const name = `${pull.repository}#${pull.number}`;
-      const found = await look(pull.repository, pull.number);
-      if (found && isNews(pull, found, readAt) && this.wake(vm.id, name, JSON.stringify(found), `news on pull request ${name}`)) return;
+    const nameOf = ({ repository, number }: Watched) => `${repository}#${number}`;
+    const found = new Map<string, PullRequestNews | null>();
+    for (const pull of watched(this.hub.vmThreads(vm.id))) found.set(nameOf(pull), await look(pull.repository, pull.number));
+    // A VM that slept before VM Bridge kept this has none.
+    const readAt = this.kept(vm.id).readAt ?? (vm.lastSleptAt ?? vm.createdAt) - unreadMs;
+    // Read again, as someone may have settled a thread while GitHub was asked.
+    for (const pull of watched(this.hub.vmThreads(vm.id))) {
+      const name = nameOf(pull);
+      const news = found.get(name);
+      if (news && isNews(pull, news, readAt) && this.wake(vm.id, name, JSON.stringify(news), `news on pull request ${name}`)) return;
     }
   }
 
   /** Answers false when it woke for the same before. */
   private wake(vmId: string, what: string, news: string, reason: string) {
     const { store, fleet, traffic } = this.hub;
-    const key = JSON.stringify([vmId, what]);
-    const last = this.wakes.get(key);
+    const last = this.kept(vmId).wakes[what];
     const count = last?.news === news ? last.count : 0;
     if (count >= maxWakes) return false;
     // Someone may have woken it, or deleted it, while GitHub was asked.
     const vm = store.vm(vmId);
     if (!vm || !fleet.mayWake(vm)) return true;
-    this.wakes.set(key, { news, count: count + 1 });
+    const note = (count: number) => this.keep(vmId, { wakes: { ...this.kept(vmId).wakes, [what]: { news, count } } });
+    note(count + 1);
     traffic.record({ kind: "system", operation: `Waking VM: ${reason}`, vmId });
     void fleet.ensure(vmId).then(
-      () => this.wakes.set(key, { news, count: maxWakes }),
+      () => note(maxWakes),
       () => {},
     );
     return true;

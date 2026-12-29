@@ -7492,18 +7492,37 @@ describe("news on a watched pull request", () => {
     expect(await wakes({ updatedAt: Date.now() + 60_000 })).toBe(true);
   });
 
-  test("tries a failed wake 3 times when VM Bridge started after the VM slept", async () => {
-    const { hub, driver, store, vm } = await asleep();
+  test("remembers what is unread and what it woke for when VM Bridge restarts", async () => {
+    const { fleet, hub, driver, store, vm, sleeps } = await asleep();
     const updatedAt = Date.now();
-    const agents = new WaitingAgents(hub, async () => ({ ...quiet, updatedAt }));
+    const restarted = () => new WaitingAgents(hub, async () => ({ ...quiet, updatedAt }));
+    const { wake } = driver;
     let tries = 0;
     driver.wake = async () => (tries++, Promise.reject(new Error("The provider is down.")));
-    for (let look = 0; look < 5; look++) {
-      await agents.watch();
-      if (look < 3) await until(() => store.vm(vm.id)?.state === "error");
+    for (let look = 0; look < 2; look++) {
+      await restarted().watch();
+      await until(() => store.vm(vm.id)?.state === "error");
+      // Each one ends in a sleep of its own.
       store.updateVm(vm.id, { state: "sleeping", lastSleptAt: Date.now() + 10 * 60_000 });
     }
+    driver.wake = async (...input) => (tries++, wake(...input));
+    await restarted().watch();
+    await until(() => Boolean(fleet.backend(vm.id)));
     expect(tries).toBe(3);
+    await sleeps();
+    await restarted().watch();
+    expect([tries, store.vm(vm.id)?.state]).toEqual([3, "sleeping"]);
+  });
+
+  test("lets the VM sleep when its thread is settled while GitHub is asked", async () => {
+    const { hub, store, vm } = await asleep();
+    const threads = hub.vmThreads(vm.id);
+    const agents = new WaitingAgents(hub, async () => {
+      hub.vmThreads = () => threads.map((thread) => ({ ...thread, settledOverride: "settled" }));
+      return { ...quiet, open: false };
+    });
+    await agents.watch();
+    expect(store.vm(vm.id)?.state).toBe("sleeping");
   });
 
   test("wakes nothing once the budget is spent, and tries a failed wake 3 times", async () => {
