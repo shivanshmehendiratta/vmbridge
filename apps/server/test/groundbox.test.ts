@@ -239,6 +239,7 @@ describe("Groundbox snapshots", () => {
     expect(await good.provider.snapshot("sbx_1", {})).toEqual({ id: "snap_1" });
     const bad = fakeGroundbox(() => ({ json: { id: "snap_1", status: "failed", error: "disk full" } }));
     await expect(bad.provider.snapshot("sbx_1", {})).rejects.toThrow("disk full");
+    expect(bad.calls.at(-1)).toMatchObject({ method: "DELETE", path: "/snapshots/snap_1" });
   });
 
   test("one whose progress cannot be read is deleted, as nobody else knows its ID", async () => {

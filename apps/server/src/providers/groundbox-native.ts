@@ -638,12 +638,12 @@ export function groundboxNative(apiKey: () => string, fetcher: Fetch = (input, i
             await pause(500);
             snapshot = await api.json<Snapshot>("GET", `/snapshots/${snapshot.id}`);
           }
+          if (snapshot.status !== "ready") throw fail(`Groundbox could not save the VM: ${snapshot.error ?? snapshot.status}`, "provider", id);
         } catch (cause) {
           // Nobody else knows its ID, so it goes now, or once it is made.
           await dropSnapshot(snapshot.id).catch(() => {});
           throw cause;
         }
-        if (snapshot.status !== "ready") throw fail(`Groundbox could not save the VM: ${snapshot.error ?? snapshot.status}`, "provider", id);
         return { id: snapshot.id };
       }),
 
