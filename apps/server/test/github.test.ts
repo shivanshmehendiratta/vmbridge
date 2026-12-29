@@ -2,7 +2,7 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import type { PullRequest } from "@vmbridge/contracts";
 import { Admin, type AdminDeps } from "../src/admin.ts";
 import { openDatabase } from "../src/bun/sqlite.ts";
-import { fetchGitHubAccount, fetchGitHubRepos, fetchPullRequest, fetchRepoFile, githubOwners, githubTokenFor, GitHubRejected, PullRequests } from "../src/github.ts";
+import { fetchGitHubAccount, fetchGitHubRepos, fetchPullRequest, fetchPullRequestNews, fetchRepoFile, githubOwners, githubTokenFor, GitHubRejected, PullRequests } from "../src/github.ts";
 import { Secrets, Settings } from "../src/settings.ts";
 import { testEncryption } from "./key.ts";
 
@@ -233,4 +233,24 @@ describe("session pull requests", () => {
     expect(new PullRequests(() => undefined, () => {}, lookup).get("acme/app", "fix/rows")).toBeNull();
     expect(lookup).not.toHaveBeenCalled();
   });
+});
+
+test("news on a pull request is read with one request, and is unknown when GitHub does not show it", async () => {
+  const pullRequest = {
+    state: "OPEN", updatedAt: "2026-12-29T08:00:00Z", mergeable: "CONFLICTING",
+    commits: { nodes: [{ commit: { statusCheckRollup: { state: "PENDING" } } }] },
+    timelineItems: { nodes: [{ createdAt: "2026-12-29T07:00:00Z" }] },
+  };
+  const asked = answer(Response.json({ data: { repository: { pullRequest } } }));
+  const updatedAt = Date.parse(pullRequest.updatedAt);
+  expect(await fetchPullRequestNews("o/r", 7, "token")).toEqual({ open: true, updatedAt, checks: "running", conflicting: true, leftQueueAt: Date.parse("2026-12-29T07:00:00Z") });
+  expect(asked).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(String(asked.mock.calls[0]![1]!.body)).variables).toEqual({ owner: "o", name: "r", number: 7 });
+
+  answer(Response.json({ data: { repository: { pullRequest: { ...pullRequest, state: "MERGED", mergeable: "UNKNOWN", commits: { nodes: [{ commit: { statusCheckRollup: null } }] }, timelineItems: { nodes: [] } } } } }));
+  expect(await fetchPullRequestNews("o/r", 7, "token")).toEqual({ open: false, updatedAt, checks: null, conflicting: false, leftQueueAt: null });
+  answer(Response.json({ data: { repository: { pullRequest: null } }, errors: [{ type: "NOT_FOUND" }] }));
+  expect(await fetchPullRequestNews("o/r", 7, "token")).toBeNull();
+  answer(new Response("", { status: 502 }));
+  expect(await fetchPullRequestNews("o/r", 7, "token")).toBeNull();
 });

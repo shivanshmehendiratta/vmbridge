@@ -129,14 +129,17 @@ test("a VM with an agent at work is refused, and one that starts working before 
   const { bridge, vmId, name, machine, machinesOn } = await movingVm();
   const { moves, hub, store, fleet } = bridge;
   const statePath = machine.path("workspace/.vmbridge/t3/userdata/state.json");
-  const work = (status: string) => {
+  const work = (status: string, over: object = {}) => {
     const state = JSON.parse(readFileSync(statePath, "utf8")) as { threads: { status: string }[] };
-    state.threads[0]!.status = status;
+    Object.assign(state.threads[0]!, { status, ...over });
     save(statePath, JSON.stringify(state));
   };
   const threads = hub.vmThreads.bind(hub);
   hub.vmThreads = (id) => threads(id).map((thread) => (thread.id === "t1" ? { ...thread, status: "running" } : thread));
   await expect(moves.start(vmId, { provider: "daytona" })).rejects.toThrow(`An agent is working in "Fix login" on ${name}.`);
+  const job = { status: "completed", latestRunCompletedAt: new Date().toISOString(), pendingBackgroundTasks: [{ taskId: "b1", kind: "command", awaited: true }] };
+  hub.vmThreads = (id) => threads(id).map((thread) => (thread.id === "t1" ? { ...thread, ...job } : thread));
+  await expect(moves.start(vmId, { provider: "daytona" })).rejects.toThrow(`An agent waits for a background job in "Fix login" on ${name}.`);
   hub.vmThreads = threads;
   expect([store.move(vmId), machinesOn("daytona").length]).toEqual([null, 0]);
 
@@ -146,8 +149,12 @@ test("a VM with an agent at work is refused, and one that starts working before 
   await until(() => moves.status(vmId)?.step === "waiting", "the move to wait");
   await Bun.sleep(300);
   expect([moves.status(vmId)?.step, fleet.backend(vmId)?.open, journal(machine)]).toEqual(["waiting", true, ["start"]]);
+  // So does a job the agent waits for after its turn.
+  work("completed", job);
+  await Bun.sleep(300);
+  expect([moves.status(vmId)?.step, journal(machine)]).toEqual(["waiting", ["start"]]);
   bridge.life.before = async () => {};
-  work("idle");
+  work("idle", { pendingBackgroundTasks: [] });
   await moves.settled();
   expect(store.vm(vmId)?.provider).toBe("daytona");
 }, 60_000);

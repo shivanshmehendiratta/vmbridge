@@ -242,6 +242,64 @@ export async function fetchPullRequestStatus(repository: string, branch: string,
   return { ...pull, checks: (rollup ? checksByState[rollup] : undefined) ?? null, review: (decision ? reviewByDecision[decision] : undefined) ?? null };
 }
 
+/** What can be new on a pull request. `updatedAt` covers comments, reviews and pushes, but neither checks nor conflicts. */
+export interface PullRequestNews {
+  open: boolean;
+  updatedAt: number;
+  checks: PullRequestStatus["checks"];
+  conflicting: boolean;
+  /** When a merge queue last dropped it. */
+  leftQueueAt: number | null;
+}
+
+const newsQuery = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      state
+      updatedAt
+      mergeable
+      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { ... on RemovedFromMergeQueueEvent { createdAt } } }
+    }
+  }
+}`;
+
+/** Null when GitHub did not answer in time, or does not show the pull request to this token. */
+export async function fetchPullRequestNews(repository: string, number: number, token: string): Promise<PullRequestNews | null> {
+  const [owner, name] = repository.split("/");
+  const response = await fetch("https://api.github.com/graphql", {
+    method: "POST",
+    headers: { ...githubHeaders(token), "content-type": "application/json" },
+    body: JSON.stringify({ query: newsQuery, variables: { owner, name, number } }),
+    signal: AbortSignal.timeout(5_000),
+  }).catch(() => null);
+  if (!response?.ok) return null;
+  type Answer = {
+    data?: {
+      repository?: {
+        pullRequest?: {
+          state: string;
+          updatedAt: string;
+          mergeable: string;
+          commits: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] };
+          timelineItems: { nodes: { createdAt: string }[] };
+        } | null;
+      } | null;
+    };
+  };
+  const found = ((await response.json().catch(() => ({}))) as Answer).data?.repository?.pullRequest;
+  if (!found) return null;
+  const rollup = found.commits.nodes[0]?.commit.statusCheckRollup?.state;
+  const left = found.timelineItems.nodes[0]?.createdAt;
+  return {
+    open: found.state === "OPEN",
+    updatedAt: Date.parse(found.updatedAt),
+    checks: (rollup ? checksByState[rollup] : undefined) ?? null,
+    conflicting: found.mergeable === "CONFLICTING",
+    leftQueueAt: left ? Date.parse(left) : null,
+  };
+}
+
 /** How long a branch's pull request is kept before it is looked up again, while the dashboard asks for it. */
 const pullRequestMaxAgeMs = 3 * 60_000;
 

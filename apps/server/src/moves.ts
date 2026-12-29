@@ -12,7 +12,7 @@ import type { ProviderId, VmMove, VmSize } from "@vmbridge/contracts";
 import { message, NotTrusted, type Fleet } from "./fleet.ts";
 import type { Commands } from "./gateway/exec.ts";
 import type { Hub } from "./gateway/hub.ts";
-import { isWorking, str, threadsOf, type Row, type Shell } from "./gateway/types.ts";
+import { awaitsJob, isWorking, str, threadsOf, type Row, type Shell } from "./gateway/types.ts";
 import { providers, sizeOf, type Box } from "./providers/index.ts";
 import { sleep } from "./runtime.ts";
 import type { MoveRow, Store, VmRow } from "./store.ts";
@@ -291,8 +291,11 @@ export class Moves {
 
   /** What runs on an awake VM, as a sentence. Null: nothing. */
   private async busyWith(vm: VmRow) {
-    const working = this.hub.vmThreads(vm.id).find(isWorking);
+    const threads = this.hub.vmThreads(vm.id);
+    const working = threads.find(isWorking);
     if (working) return `An agent is working in "${str(working.title) ?? "Untitled"}" on ${vm.name}.`;
+    const waiting = threads.find((thread) => awaitsJob({ threads: [thread] }, Date.now()));
+    if (waiting) return `An agent waits for a background job in "${str(waiting.title) ?? "Untitled"}" on ${vm.name}.`;
     const [command] = this.commands.on(vm.id);
     if (command) return `${vm.name} is running ${command}.`;
     if (await this.fleet.openCodeBusy(vm.id)) return `An agent is working on ${vm.name}.`;

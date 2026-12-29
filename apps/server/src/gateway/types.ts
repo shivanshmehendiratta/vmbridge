@@ -108,6 +108,11 @@ export const inBackground = (thread: Wire) => threadActivity(thread).state === "
 /** A wait this long after the agent's turn ended may never end, and no longer keeps its VM awake. */
 const longestWaitMs = 6 * 60 * 60_000;
 
+const endedLately = (thread: Wire, now: number) => {
+  const ended = time(thread.latestRunCompletedAt);
+  return ended !== null && now - ended < longestWaitMs;
+};
+
 /** A watched pull request's checks run, or T3 has not read them yet. After them only a person moves it on, which can take days. */
 const checksRun = (thread: Wire) =>
   ((Array.isArray(thread.pullRequests) ? thread.pullRequests : []) as { source?: string; watch?: { checksPending?: boolean } }[]).some(
@@ -115,20 +120,42 @@ const checksRun = (thread: Wire) =>
   );
 
 /**
- * An agent ended its turn to wait for something that ends by itself and that a sleep would stop: a background job, or
- * the checks of a pull request, which T3 on the VM reads. T3 keeps a computer awake for the same (its `KeepAwake.ts`).
- * T3 also marks a watch until the merge as awaited, so a watch counts by its checks only. Subagents have threads of
- * their own, and those on linked machines are followed by `LinkedTasks`.
+ * A `/loop` or timer inside Claude, which T3 lists as a command nobody awaits. It exists only in Claude's process, so a
+ * sleep would end it for good. Its turns can be a day apart, so it counts for as long as it is there.
+ */
+const loops = (thread: Wire) =>
+  thread.archivedAt == null && !settled(thread) && pendingTasks(thread).some(({ taskId }) => taskId?.startsWith("claude-session-cron:"));
+
+/**
+ * An agent ended its turn to wait for a background job, which stopping T3 would end. T3 also marks a watched pull request
+ * as awaited, but reads it again after a stop. Subagents have threads of their own, and those on linked machines are
+ * followed by `LinkedTasks`.
+ */
+export const awaitsJob = (shell: Shell, now: number) =>
+  threadsOf(shell).some(
+    (thread) =>
+      endedLately(thread, now) &&
+      pendingTasks(thread).some(
+        ({ taskId, kind, awaited }) => kind === "background_task" || (awaited && kind !== "subagent" && !taskId?.startsWith("pull-request-watch:")),
+      ),
+  );
+
+/**
+ * An agent ended its turn, and what it waits for goes on only while its VM is awake: a background job, a loop, or the
+ * checks of a pull request, which T3 on the VM reads. T3 keeps a computer awake for the same, but not for loops (its
+ * `KeepAwake.ts`). News on a pull request after its checks wakes the VM (see `PullRequestWatches`).
  */
 export const awaitsResult = (shell: Shell, now: number) =>
-  threadsOf(shell).some((thread) => {
-    const ended = time(thread.latestRunCompletedAt);
-    if (ended === null || now - ended >= longestWaitMs) return false;
-    const job = pendingTasks(thread).some(
-      ({ taskId, kind, awaited }) => kind === "background_task" || (awaited && kind !== "subagent" && !taskId?.startsWith("pull-request-watch:")),
-    );
-    return job || checksRun(thread);
-  });
+  awaitsJob(shell, now) || threadsOf(shell).some((thread) => loops(thread) || (endedLately(thread, now) && checksRun(thread)));
+
+/** When T3 goes on with a thread that hit its agent's usage limit, or null when it will not by itself. */
+export function resumesAt(thread: Wire): number | null {
+  const recovery = thread.limitRecovery as { runId?: string; resetAt?: string; autoResume?: boolean } | null | undefined;
+  const at = time(recovery?.resetAt);
+  if (!recovery?.autoResume || at === null || thread.status !== "failed" || recovery.runId !== thread.latestRunId) return null;
+  if (thread.archivedAt != null || settled(thread)) return null;
+  return Math.max(at, time(thread.snoozedUntil) ?? 0);
+}
 
 /** Threads apart from agents' subagents, which go with the thread that started them. */
 export const mainThreads = (rows: Row[] | undefined) => (rows ?? []).filter((row) => (row.lineage as Wire | undefined)?.relationshipToParent !== "subagent");

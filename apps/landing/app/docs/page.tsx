@@ -541,8 +541,14 @@ npm install -g --prefix ~/.local vercel`}</Block>
               </p>
               <p>
                 An agent can end its turn and wait for a background job, or for the checks of a pull request it watches. Its VM counts as in use until
-                they finish, for up to 6 hours after the turn. While only a review or the merge is left, the VM sleeps. So does one where just a dev
-                server runs.
+                they finish, for up to 6 hours after the turn. A loop inside Claude Code keeps its VM awake for as long as the loop exists. A dev
+                server alone does not.
+              </p>
+              <p>
+                While only a review or the merge is left, the VM sleeps. VM Bridge then asks GitHub every 2 minutes, and wakes the VM when the pull
+                request is merged or closed, or gets a review, a comment, a push, new check results or a conflict. This needs GitHub connected in
+                Accounts. An agent that hit its usage limit, and is set to go on after it resets, wakes its VM for that too. Nothing wakes once the
+                month&apos;s budget is used up.
               </p>
               <p>
                 You can also put a VM to sleep in the dashboard. While an agent works on it, <strong>Sleep when done</strong> waits for the work and any
@@ -705,8 +711,8 @@ npm install -g --prefix ~/.local vercel`}</Block>
                     repositories to install again.
                   </>,
                   <>
-                    <strong>While it moves.</strong> VM Bridge refuses to start while an agent works on the VM. Terminals and dev servers stop for the
-                    copy. Messages you send wait, and go out once the move is done. The files pass through VM Bridge, so its connection sets the pace.
+                    <strong>While it moves.</strong> VM Bridge refuses to start while an agent works on the VM or waits for a background job.
+                    Terminals and dev servers stop for the copy. Messages you send wait, and go out once the move is done. The files pass through VM Bridge, so its connection sets the pace.
                   </>,
                   <>
                     <strong>Before it switches.</strong> VM Bridge compares every file on both VMs, checks that Git sees the same in each repository and

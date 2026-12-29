@@ -45,12 +45,14 @@ import { hookPrefix, Webhooks } from "./webhooks.ts";
 import { Workflows } from "./workflows.ts";
 import { syncWorktrees } from "./worktree-sessions.ts";
 import {
+  awaitsJob,
   awaitsResult,
   hasLiveWork,
   inBackground,
   mainThreads,
   isWorking,
   pendingTasks,
+  resumesAt,
   str,
   threadsOf,
   type Projection,
@@ -1656,9 +1658,15 @@ export class Hub extends EventEmitter<HubEvents> {
     return times.length ? Math.min(...times) : null;
   }
 
-  /** An automation or workflow on this awake VM runs soon, or was due moments ago and T3 is about to start it. */
+  /** When T3 first goes on, later than `after`, with a thread on a VM whose agent hit its usage limit. Null when no thread waits for that. */
+  private nextResume(vmId: string, after: number): number | null {
+    const times = this.vmThreads(vmId).flatMap((thread) => resumesAt(thread) ?? []).filter((at) => at > after);
+    return times.length ? Math.min(...times) : null;
+  }
+
+  /** An automation, workflow or limited thread on this awake VM goes on soon, or was due moments ago and T3 is about to start it. */
   private runDue(vmId: string, now: number) {
-    return [this.nextRun(vmId), this.workflows.nextRun(vmId)].some((next) => next !== null && now >= next - scheduleLeadMs && now < next + scheduleLeadMs);
+    return [this.nextRun(vmId), this.workflows.nextRun(vmId), this.nextResume(vmId, now - scheduleLeadMs)].some((next) => next !== null && now >= next - scheduleLeadMs && now < next + scheduleLeadMs);
   }
 
   /** The VM owning a scheduled task request. A new task goes with its thread or project. */
@@ -2512,12 +2520,13 @@ export class Hub extends EventEmitter<HubEvents> {
       const needsOpenCode = openCode !== null && now >= openCode - scheduleLeadMs && (attempt?.at !== openCode || (!attempt.running && attempt.failures < 3));
       const free = isFree(vm.provider);
       const workflow = vm.state === "sleeping" && this.workflows.due(vm.id, now, () => free || !this.budget || this.budget.allowsEarlyWake());
-      const wake = vm.state === "sleeping" && (needsOpenCode || workflow || due(this.nextRun(vm.id)));
+      const resume = vm.state === "sleeping" && due(this.nextResume(vm.id, vm.lastSleptAt ?? 0));
+      const wake = vm.state === "sleeping" && (needsOpenCode || workflow || resume || due(this.nextRun(vm.id)));
       if (vm.own?.thread && !this.fleet.reserved(vm.id)) this.wakeFinished(vm);
       const retry = vm.state === "error" && !this.fleet.waitingForMachine(vm.id);
       const start = needsOpenCode && (vm.state === "ready" || vm.state === "busy" || retry);
       if ((wake || start) && (free || !this.budget?.refusal())) {
-        if (vm.state === "sleeping") this.traffic.record({ kind: "system", operation: "Waking VM for an automation", vmId: vm.id });
+        if (vm.state === "sleeping") this.traffic.record({ kind: "system", operation: resume ? "Waking VM: an agent's usage limit resets" : "Waking VM for an automation", vmId: vm.id });
         // machine starts T3 too, but a slow or failed T3 connection must not block OpenCode.
         if (needsOpenCode) {
           const current = attempt?.at === openCode ? attempt : { at: openCode, failures: 0, running: false };
@@ -2734,17 +2743,18 @@ export class Hub extends EventEmitter<HubEvents> {
     );
   }
 
-  /** Restarts T3 on an idle VM running with older sign-ins. Returns whether it tried. */
+  /** Restarts T3 on an idle VM running with older sign-ins. Returns whether it tried. A loop does not hold it back, as it may never end. */
   private async updateCredentials(vmId: string, shell: Shell) {
-    if (!this.fleet.stale(vmId) || hasLiveWork(shell) || this.fleet.leased(vmId)) return false;
+    if (!this.fleet.stale(vmId) || hasLiveWork(shell) || awaitsJob(shell, Date.now()) || this.fleet.leased(vmId)) return false;
     await this.restartT3(vmId);
     return true;
   }
 
   /** Restarts T3 on a VM with the current sign-ins and T3 version (see `Fleet.restart`), unless an agent works there. */
   private restartT3(vmId: string) {
+    const idle = (shell: Shell) => !hasLiveWork(shell) && !awaitsJob(shell, Date.now());
     return this.fleet
-      .restart(vmId, async (live) => !hasLiveWork(await live.json<Shell>("/api/orchestration/shell")) && !(await this.fleet.openCodeBusy(vmId)) && !(await this.workflows.running(vmId)).length)
+      .restart(vmId, async (live) => idle(await live.json<Shell>("/api/orchestration/shell")) && !(await this.fleet.openCodeBusy(vmId)) && !(await this.workflows.running(vmId)).length)
       .catch(() => {});
   }
 
@@ -2901,7 +2911,7 @@ export class Hub extends EventEmitter<HubEvents> {
    * Keeps what an idle VM has for while it is away. Answers what its T3 lists now, or null when work started meanwhile.
    * `usedAt` is when it was last used as whoever found it idle read it. `waits` says whether a thread waits for something this would stop.
    */
-  private async settle(vmId: string, live: Backend, shell: Shell, usedAt: number | null | undefined, waits: (latest: Shell) => boolean = () => false) {
+  private async settle(vmId: string, live: Backend, shell: Shell, usedAt: number | null | undefined, waits: (latest: Shell) => boolean) {
     await this.keepForAway(vmId, live, shell);
     // Caching took a while: work may have started on the VM meanwhile.
     const latest = await live.json<Shell>("/api/orchestration/shell");
@@ -2933,14 +2943,15 @@ export class Hub extends EventEmitter<HubEvents> {
 
   /**
    * Takes an awake VM out of use for its move to `label` (see moves.ts), as a sleep would, and says so in its threads.
-   * Answers its machine and what T3 listed there last, or null while something runs on it.
+   * Answers its machine and what T3 listed there last, or null while something runs on it or an agent awaits a job.
    */
   async detach(vmId: string, label: string, taken: () => void) {
     const usedAt = this.store.vm(vmId)?.lastActivityAt;
     const shell = await this.fleet.backend(vmId)?.json<Shell>("/api/orchestration/shell").catch(() => null);
-    if (!shell || hasLiveWork(shell) || this.fleet.leased(vmId)) return null;
+    const waits = (latest: Shell) => awaitsJob(latest, Date.now());
+    if (!shell || hasLiveWork(shell) || waits(shell) || this.fleet.leased(vmId)) return null;
     let last: Shell | null = null;
-    const box = await this.fleet.detach(vmId, async (live) => (last = await this.settle(vmId, live, shell, usedAt)) !== null, taken);
+    const box = await this.fleet.detach(vmId, async (live) => (last = await this.settle(vmId, live, shell, usedAt, waits)) !== null, taken);
     if (!box || !last) return null;
     const message = `Moving to ${label}. Messages sent now go out once the VM is there.`;
     this.wakeNotices.set(vmId, { id: crypto.randomUUID(), startedAt: new Date().toISOString(), message, fromSleep: false, failedAt: null });

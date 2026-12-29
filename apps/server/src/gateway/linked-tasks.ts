@@ -41,11 +41,9 @@ export class LinkedTasks {
   /** Wakes each VM that is away and has a task that ended on a linked machine. */
   async watch() {
     const { store, fleet, traffic } = this.hub;
-    for (const { id, state, provider, distrustedAt } of store.vms()) {
-      if (distrustedAt !== null || fleet.reserved(id)) continue;
-      // The fleet already brings back a VM that waits for its provider to have a machine for it.
-      if (state !== "sleeping" && (state !== "error" || fleet.waitingForMachine(id))) continue;
-      if (fleet.refusal(provider)) continue;
+    for (const vm of store.vms()) {
+      if (!fleet.mayWake(vm)) continue;
+      const { id } = vm;
       const tasks = this.away.get(id) ?? this.open(id, this.hub.vmThreads(id));
       this.away.set(id, tasks);
       for (const task of tasks) {

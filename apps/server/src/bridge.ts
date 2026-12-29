@@ -7,7 +7,7 @@ import { DashboardAuth } from "./auth/dashboard.ts";
 import type { Passwords } from "./auth/password.ts";
 import { type Encryption, openEncryption, type KeySource } from "./encryption.ts";
 import { Fleet } from "./fleet.ts";
-import { PullRequests, fetchPullRequestStatus, fetchRepoFile } from "./github.ts";
+import { PullRequests, fetchPullRequestNews, fetchPullRequestStatus, fetchRepoFile } from "./github.ts";
 import { Clones } from "./gateway/clones.ts";
 import { CodexGateway } from "./gateway/codex.ts";
 import { Commands } from "./gateway/exec.ts";
@@ -20,6 +20,7 @@ import { VmPorts } from "./gateway/vm-ports.ts";
 import { BoatSignIn } from "./providers/boat-sign-in.ts";
 import { Hub } from "./gateway/hub.ts";
 import { LinkedTasks } from "./gateway/linked-tasks.ts";
+import { PullRequestWatches } from "./gateway/pull-request-watches.ts";
 import { RemoteBranches } from "./gateway/repos.ts";
 import type { PeerRoutes } from "./gateway/peer-links.ts";
 import { Rpc } from "./gateway/rpc.ts";
@@ -123,6 +124,10 @@ export function openBridge(runtime: BridgeRuntime) {
   if (peers) hub.fleetLinks = new FleetLinks(hub, peers);
   const linkedTasks = new LinkedTasks(hub, peers);
   hub.awaitsLinked = (vmId, threads) => linkedTasks.holds(vmId, threads);
+  const pullRequestWatches = new PullRequestWatches(hub, async (repository, number) => {
+    const token = await githubToken(repository);
+    return token ? fetchPullRequestNews(repository, number, token) : null;
+  });
   const rpc = new Rpc(hub, clones, branches, traffic, () => secrets.has("github.token") || secrets.has("github.owners") || fleet.githubApps.active, files, new Terminals(hub), peers);
   const codex = new CodexGateway(store, fleet, traffic, clients);
   const launcher = openCodeLauncher({ store, hub, clones, traffic, githubToken, agents: { ...terminalAgents(hub), codex } });
@@ -144,7 +149,7 @@ export function openBridge(runtime: BridgeRuntime) {
     if (fleet.moving(vmId)) void moves.dismiss(vmId).catch(() => {});
   });
   const auth = new DashboardAuth(db, secrets, runtime.passwords);
-  return { settings, encryption, key, secrets, store, traffic, agents, skills, mcp, mcpTunnels, fleet, boat, stats, openCodeSessions, pullRequests, usage, budget, facts, hub, linkedTasks, moves, notifications, gateway, commands, opencode, ports, clients, auth };
+  return { settings, encryption, key, secrets, store, traffic, agents, skills, mcp, mcpTunnels, fleet, boat, stats, openCodeSessions, pullRequests, usage, budget, facts, hub, linkedTasks, pullRequestWatches, moves, notifications, gateway, commands, opencode, ports, clients, auth };
 }
 
 export type Bridge = ReturnType<typeof openBridge>;

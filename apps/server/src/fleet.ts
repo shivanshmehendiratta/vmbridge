@@ -36,7 +36,7 @@ import { Backend, previewAnswers, previewTarget, TokenRejected } from "./vm/back
 import { onlyAgent, type AgentAuth } from "./agent-auth/profiles.ts";
 import { githubOwners, githubTokenFor } from "./github.ts";
 import { githubName } from "./gateway/repos.ts";
-import { hasLiveWork, type Shell } from "./gateway/types.ts";
+import { awaitsJob, hasLiveWork, type Shell } from "./gateway/types.ts";
 import type { Skills } from "./skills.ts";
 import { armBase, baseRepo, Bases, type SpecialBase } from "./vm/bases.ts";
 import { deleteFolder, DiskFull, isDiskFull, largestFolders } from "./vm/disk.ts";
@@ -1485,7 +1485,7 @@ export class Fleet extends EventEmitter<FleetEvents> {
           if (wasAsleep || !vm.t3Token) return true;
           const environmentId = descriptor ? (JSON.parse(descriptor) as { environmentId?: string }).environmentId : undefined;
           const shell = await new Backend(vmId, preview, vm.t3Token, this.openSocket, environmentId).json<Shell>("/api/orchestration/shell").catch(() => null);
-          return Boolean(shell && !hasLiveWork(shell)) && !(await agentBusy(woken).catch(() => true));
+          return Boolean(shell && !hasLiveWork(shell) && !awaitsJob(shell, Date.now())) && !(await agentBusy(woken).catch(() => true));
         }, watch, wake);
         return connecting.catch(async (error: unknown) => {
           // The VM is ready but its T3 is not, such as one too old for this VM Bridge to talk to. Then this wake waits for the
@@ -2310,6 +2310,13 @@ export class Fleet extends EventEmitter<FleetEvents> {
   /** Whether the VM waits for its provider to have a machine for it, which `watchMachines` keeps trying. */
   waitingForMachine(vmId: string) {
     return this.waiting.has(vmId);
+  }
+
+  /** Whether a VM is away, and VM Bridge may wake it by itself when something its agents wait for ends. */
+  mayWake({ id, state, provider, distrustedAt }: VmRow) {
+    if (distrustedAt !== null || this.reserved(id) || this.refusal(provider)) return false;
+    // One that waits for its provider to have a machine for it is brought back already.
+    return state === "sleeping" || (state === "error" && !this.waitingForMachine(id));
   }
 
   /**
