@@ -75,11 +75,11 @@ export class WaitingAgents {
   /** Wakes each VM that is away and has what one of its agents waits for. */
   async watch(now = Date.now()) {
     const { store, fleet } = this.hub;
-    // Threads and VMs can watch the same pull request.
+    // Threads and VMs can watch the same pull request. One that cannot be read must not hold up news on the others.
     const looks = new Map<string, ReturnType<Look>>();
     const look: Look = (repository, number) => {
       const key = `${repository}#${number}`;
-      const looking = looks.get(key) ?? this.look(repository, number);
+      const looking = looks.get(key) ?? this.look(repository, number).catch(() => null);
       looks.set(key, looking);
       return looking;
     };

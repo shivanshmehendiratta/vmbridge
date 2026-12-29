@@ -7515,6 +7515,16 @@ describe("news on a watched pull request", () => {
     expect([tries, store.vm(vm.id)?.state]).toEqual([3, "sleeping"]);
   });
 
+  test("wakes the VM for news on one pull request when another cannot be read", async () => {
+    const { fleet, hub, vm } = await asleep(link(), { pullRequests: [link({}, { number: 8 }), link()] });
+    const agents = new WaitingAgents(hub, async (_, number) => {
+      if (number === 8) throw new Error("GitHub sent something unexpected.");
+      return { ...quiet, open: false };
+    });
+    await agents.watch();
+    await until(() => Boolean(fleet.backend(vm.id)));
+  });
+
   test("lets the VM sleep when its thread is settled while GitHub is asked", async () => {
     const { hub, store, vm } = await asleep();
     const threads = hub.vmThreads(vm.id);

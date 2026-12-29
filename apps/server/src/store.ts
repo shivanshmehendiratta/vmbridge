@@ -772,8 +772,8 @@ export class Store extends EventEmitter<{ openCodeRevoked: [projectId: string] }
         `INSERT INTO vm_snapshots (vm_id, ${kind}) VALUES (?, ?) ON CONFLICT (vm_id) DO UPDATE SET ${kind} = excluded.${kind}`,
         vmId, JSON.stringify(value),
       );
-    // The rest are what T3 reports again when the VM connects. OpenCode's next run is on record only here.
-    if (kind === "opencode_due") save();
+    // The rest are what T3 reports again when the VM connects. OpenCode's next run and VM Bridge's own wakes are on record only here.
+    if (kind === "opencode_due" || kind === "agent_wakes") save();
     else this.db.unsynced(save);
   }
 
