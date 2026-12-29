@@ -1,11 +1,17 @@
-# Typechecks and tests every push to main and every pull request.
+# The standalone macOS app has its own checks in menubar.yml. Shared assets still run both workflows.
 # Jobs run on Instabox (https://instabox.sh/docs/use-cases/ci), so its GitHub App must be connected to this repository.
 name: CI
 
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - apps/menubar/**
+      - .github/workflows/menubar.yml
   pull_request:
+    paths-ignore:
+      - apps/menubar/**
+      - .github/workflows/menubar.yml
 
 permissions:
   contents: read
