@@ -2924,7 +2924,12 @@ export class Hub extends EventEmitter<HubEvents> {
   private async sleepVm(vmId: string, known?: Shell, usedAt = this.store.vm(vmId)?.lastActivityAt, leave = false) {
     const shell = known ?? (await this.fleet.backend(vmId)?.json<Shell>("/api/orchestration/shell").catch(() => null));
     if (!shell || hasLiveWork(shell) || this.fleet.leased(vmId)) return false;
-    const waits = (latest: Shell) => awaitsResult(latest, Date.now()) || (leave && threadsOf(latest).some(inBackground));
+    const waits = (latest: Shell) => {
+      if (!awaitsResult(latest, Date.now())) return leave && threadsOf(latest).some(inBackground);
+      // Counts as use, as in the sweep: the wait may end before the next one, a moment before its agent goes on.
+      this.fleet.touch(vmId);
+      return true;
+    };
     const slept = await this.fleet.sleep(vmId, async (live) => (await this.settle(vmId, live, shell, usedAt, waits)) !== null, leave).catch(() => false);
     this.bump();
     this.emit("shell");

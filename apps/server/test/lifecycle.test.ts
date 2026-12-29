@@ -7373,11 +7373,17 @@ describe("an agent that ended its turn to wait", () => {
     expect(state()).toBe("sleeping");
   });
 
-  test("keeps its VM awake when the wait starts while its threads are saved for a sleep", async () => {
-    const { hub, now, waits, state } = await swept(watch(true));
+  test("keeps its VM awake when the wait starts while its threads are saved for a sleep, and an idle period after", async () => {
+    const { hub, store, waits, state } = await swept(watch(true));
     waits({});
+    store.updateVm(store.vms()[0]!.id, { lastActivityAt: 0 });
     hub.keepFiles = async () => waits(command(true));
-    await hub.sweep(now + 60 * minute);
+    await hub.sweep();
+    expect(state()).toBe("ready");
+    // It ends before the next sweep.
+    waits({});
+    hub.keepFiles = async () => {};
+    await hub.sweep();
     expect(state()).toBe("ready");
   });
 
